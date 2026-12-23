@@ -16,6 +16,12 @@ export default function ServerPage() {
   const [showPassword, setShowPassword] = useState(false);
   const logRef = useRef(null);
 
+  // Linux: /dev/uinput access is needed to inject the remote keyboard/mouse.
+  const [inputPerm, setInputPerm] = useState(null); // { needed, ok, reason }
+  const [permBusy, setPermBusy] = useState(false);
+  const [permMsg, setPermMsg] = useState('');
+  const [permRestart, setPermRestart] = useState(false);
+
   // Chat — real text messages and file attachments, relayed by server.py
   // over the already-encrypted, already-authenticated control channel to
   // every connected device (subject to the on/off toggle below). Files
@@ -32,6 +38,35 @@ export default function ServerPage() {
   useEffect(() => {
     window.api?.getAudioSource?.().then(v => { if (v) { setAudioSourceState(v.source || 'off'); setAudioPlatform(v.platform || ''); } });
   }, []);
+
+  useEffect(() => {
+    window.api?.getInputPermission?.().then(setInputPerm);
+  }, []);
+
+  const fixInputPermission = async () => {
+    setPermBusy(true);
+    setPermMsg('');
+    const res = await window.api?.setupInputPermission?.();
+    setPermBusy(false);
+    if (!res?.ok) { setPermMsg(res?.error || 'Setup failed.'); return; }
+    const st = await window.api?.getInputPermission?.();
+    setInputPerm(st);
+    if (st?.ok) {
+      setPermRestart(true);
+      setPermMsg('Permission granted. Restart hosting to apply it.');
+    } else {
+      setPermMsg('Setup finished. Log out and back in once, then host again.');
+    }
+  };
+
+  // The server picks its input backend once at startup, so it has to restart
+  // to start using /dev/uinput. Connected devices will need to reconnect.
+  const restartHosting = async () => {
+    await window.api?.stopServer();
+    await window.api?.startServer();
+    setPermRestart(false);
+    setPermMsg('');
+  };
 
   const changeAudioSource = async (source) => {
     const res = await window.api?.setAudioSource(source);
@@ -213,6 +248,31 @@ export default function ServerPage() {
             : serverStatus === 'error' ? 'Server Error'
             : 'Starting Server...'}
         </div> */}
+
+        {/* Linux only: one-click /dev/uinput permission (replaces running
+            setup_uinput.sh by hand). Hidden once access works. */}
+        {inputPerm?.needed && (!inputPerm.ok || permRestart || permMsg) && (
+          <div className="box" style={{ border: '1px solid var(--warn)' }}>
+            <div className="box-title" style={{ color: 'var(--warn)' }}>Input Control Permission</div>
+            {!inputPerm.ok && (
+              <div style={{ fontSize: 12, color: 'var(--text-2)', lineHeight: 1.5, marginBottom: 8 }}>
+                Remote keyboard and mouse need access to <code>/dev/uinput</code>. This is a
+                one-time setup and asks for your admin password.
+              </div>
+            )}
+            {permMsg && (
+              <div style={{ fontSize: 12, color: 'var(--text-1)', lineHeight: 1.5, marginBottom: 8 }}>{permMsg}</div>
+            )}
+            {!inputPerm.ok && (
+              <button className="btn btn-success" onClick={fixInputPermission} disabled={permBusy}>
+                {permBusy ? '⏳ Waiting for authorization…' : '🔓 Enable input control'}
+              </button>
+            )}
+            {permRestart && (
+              <button className="btn btn-success" onClick={restartHosting}>↻ Restart hosting</button>
+            )}
+          </div>
+        )}
 
         {/* Pending pairing requests — a device that passed the password
             check is waiting right here for an explicit decision; nothing

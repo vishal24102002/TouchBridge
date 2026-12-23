@@ -539,6 +539,83 @@ ipcMain.handle('stop-server', () => {
   return { ok: true };
 });
 
+// ─── Linux input permission (/dev/uinput) ────────────────────────────────────
+// On Linux, injecting the remote keyboard/mouse goes through /dev/uinput, which
+// needs one-time root setup (python-server/setup_uinput.sh). Instead of asking
+// the user to run that in a terminal, the app runs it through polkit's pkexec,
+// which shows the system's own graphical password prompt.
+//
+// The script is passed to bash as an argument (-c), NOT as a file path: when
+// running as an AppImage the script lives inside a FUSE mount that root usually
+// cannot read. Arguments go straight to execve (no shell string), and the
+// username is validated, so nothing here can be used for command injection.
+function bundledServerDir() {
+  return isDev
+    ? path.join(__dirname, '../../python-server')
+    : path.join(process.resourcesPath, 'python-server');
+}
+
+function uinputStatus() {
+  if (process.platform !== 'linux') return { needed: false, ok: true };
+  try {
+    fs.accessSync('/dev/uinput', fs.constants.W_OK);
+    return { needed: true, ok: true };
+  } catch (e) {
+    return { needed: true, ok: false, reason: e.code === 'ENOENT' ? 'missing' : 'denied' };
+  }
+}
+
+ipcMain.handle('input-permission-status', () => uinputStatus());
+
+ipcMain.handle('setup-input-permission', async () => {
+  if (process.platform !== 'linux') return { ok: false, error: 'Only needed on Linux.' };
+
+  const pkexec = ['/usr/bin/pkexec', '/bin/pkexec'].find((p) => fs.existsSync(p));
+  if (!pkexec) {
+    return { ok: false, error: 'pkexec (polkit) is not installed. Run once in a terminal: sudo ./setup_uinput.sh' };
+  }
+
+  let username = '';
+  try { username = os.userInfo().username; } catch (_) { /* handled below */ }
+  if (!/^[A-Za-z_][A-Za-z0-9_.-]{0,31}$/.test(username)) {
+    return { ok: false, error: 'Could not determine a valid user name for the setup.' };
+  }
+
+  let script;
+  try {
+    script = fs.readFileSync(path.join(bundledServerDir(), 'setup_uinput.sh'), 'utf8');
+  } catch (e) {
+    return { ok: false, error: `Setup script not found: ${e.message}` };
+  }
+
+  // AppImage may set library paths meant for the bundled app, not system tools.
+  const env = { ...process.env };
+  delete env.LD_LIBRARY_PATH;
+  delete env.LD_PRELOAD;
+
+  return new Promise((resolve) => {
+    let out = '';
+    let proc;
+    try {
+      proc = spawn(pkexec, ['/bin/bash', '-c', script, 'setup_uinput', username], { env });
+    } catch (e) {
+      return resolve({ ok: false, error: e.message });
+    }
+    const collect = (d) => { out += d.toString(); };
+    proc.stdout.on('data', collect);
+    proc.stderr.on('data', collect);
+    proc.on('error', (e) => resolve({ ok: false, error: e.message }));
+    proc.on('close', (code) => {
+      out.split(/\r?\n/).filter(Boolean).forEach((l) => serverLog(`[uinput-setup] ${l}`));
+      if (code === 0) return resolve({ ok: true, accessNow: uinputStatus().ok });
+      if (code === 126 || code === 127) {
+        return resolve({ ok: false, error: 'Authorization was cancelled or denied.' });
+      }
+      resolve({ ok: false, error: `Setup failed (exit code ${code}). See the server log for details.` });
+    });
+  });
+});
+
 function stopServer() {
   // Closing the capture window is what actually stops frames: it tears down
   // the whole renderer (getUserMedia stream, canvas, the capture loop's

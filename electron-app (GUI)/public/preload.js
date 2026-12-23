@@ -20,6 +20,11 @@ contextBridge.exposeInMainWorld('api', {
   startServer: () => ipcRenderer.invoke('start-server'),
   stopServer:  () => ipcRenderer.invoke('stop-server'),
 
+  // Linux only: is /dev/uinput writable (needed to inject the remote keyboard
+  // and mouse), and a one-click setup that asks for the admin password via polkit.
+  getInputPermission:   () => ipcRenderer.invoke('input-permission-status'),
+  setupInputPermission: () => ipcRenderer.invoke('setup-input-permission'),
+
   // Screen capture (single frame via TCP 8080, TLS + session token) — used
   // by Client Mode when THIS machine is viewing a remote host.
   screenStreamStart: (host, port, token) => ipcRenderer.invoke('screen-stream-start', host, port, token),
