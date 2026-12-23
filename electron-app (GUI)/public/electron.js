@@ -882,6 +882,7 @@ function createWindow() {
     height: 760,
     minWidth: 960,
     minHeight: 640,
+    kiosk:true,
     frame: false,
     transparent: false,
     backgroundColor: '#0b0c10',

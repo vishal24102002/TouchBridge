@@ -447,6 +447,13 @@ class _RemoteViewState extends State<_RemoteView> {
   bool _controlsOpen = false;
   bool _chatOpen = false;
   bool _zoomMode = false;
+
+  // Touch mouse: direct (tap where you want) or touchpad (relative).
+  bool _touchpadMode = false;
+  final Set<int> _pointers = {};
+  bool _multiTouch = false; // stays true until every finger is lifted
+  bool _doubleTapOk = false;
+  double _moveX = 0, _moveY = 0, _scrollX = 0, _scrollY = 0;
   bool _controlAllowed = false;
   bool _chatEnabled = true;
   bool _chatHostOnly = false; // false = my messages go to everyone, true = host only
@@ -656,6 +663,55 @@ class _RemoteViewState extends State<_RemoteView> {
     return true;
   }
 
+  /// Positions the cursor before a click. Touchpad mode clicks wherever the
+  /// cursor already is; direct mode only clicks inside the remote image.
+  bool _aim(Offset position, Size boxSize) => _touchpadMode || _sendAbsoluteFromLocal(position, boxSize);
+
+  void _onPointerDown(PointerDownEvent e) {
+    _pointers.add(e.pointer);
+    if (_pointers.length > 1) _multiTouch = true;
+  }
+
+  void _onPointerEnd(PointerEvent e) {
+    _pointers.remove(e.pointer);
+    if (_pointers.isEmpty) {
+      _multiTouch = false;
+      _moveX = _moveY = _scrollX = _scrollY = 0;
+    }
+  }
+
+  /// One finger moves the cursor, two fingers scroll.
+  void _onDrag(ScaleUpdateDetails d, Size boxSize) {
+    final control = widget.session.control;
+    if (_pointers.length >= 2) {
+      const step = 30.0; // logical pixels per scroll notch
+      _scrollX -= d.focalPointDelta.dx;
+      _scrollY -= d.focalPointDelta.dy; // fingers up = scroll down
+      final h = (_scrollX / step).truncate();
+      final v = (_scrollY / step).truncate();
+      if (h != 0 || v != 0) {
+        control.sendScroll(h, v);
+        _scrollX -= h * step;
+        _scrollY -= v * step;
+      }
+    } else if (!_multiTouch) {
+      if (_touchpadMode) {
+        const speed = 2.0;
+        _moveX += d.focalPointDelta.dx * speed;
+        _moveY += d.focalPointDelta.dy * speed;
+        final dx = _moveX.round();
+        final dy = _moveY.round();
+        if (dx != 0 || dy != 0) {
+          control.sendMouseMoveRelative(dx, dy);
+          _moveX -= dx;
+          _moveY -= dy;
+        }
+      } else {
+        _sendAbsoluteFromLocal(d.localFocalPoint, boxSize);
+      }
+    }
+  }
+
   void _sendTypedText() {
     final text = _typeController.text;
     if (text.isEmpty) return;
@@ -742,32 +798,46 @@ class _RemoteViewState extends State<_RemoteView> {
                     // double-taps all land precisely where touched,
                     // not wherever a prior drag happened to leave
                     // the virtual cursor.
-                    return GestureDetector(
-                      onTapUp: _controlAllowed
-                          ? (d) {
-                        if (_sendAbsoluteFromLocal(d.localPosition, boxSize)) {
-                          widget.session.control.sendClick();
+                    return Listener(
+                      onPointerDown: _onPointerDown,
+                      onPointerUp: _onPointerEnd,
+                      onPointerCancel: _onPointerEnd,
+                      child: GestureDetector(
+                        behavior: HitTestBehavior.opaque,
+                        onTapUp: _controlAllowed
+                            ? (d) {
+                          if (_aim(d.localPosition, boxSize)) widget.session.control.sendClick();
                         }
-                      }
-                          : null,
-                      onPanUpdate: _controlAllowed
-                          ? (d) => _sendAbsoluteFromLocal(d.localPosition, boxSize)
-                          : null,
-                      onLongPressStart: _controlAllowed
-                          ? (d) {
-                        if (_sendAbsoluteFromLocal(d.localPosition, boxSize)) {
-                          widget.session.control.sendRightClick();
+                            : null,
+                        onScaleUpdate: _controlAllowed ? (d) => _onDrag(d, boxSize) : null,
+                        onLongPressStart: _controlAllowed
+                            ? (d) {
+                          if (_aim(d.localPosition, boxSize)) widget.session.control.sendRightClick();
                         }
-                      }
-                          : null,
-                      onDoubleTapDown: _controlAllowed
-                          ? (d) => _sendAbsoluteFromLocal(d.localPosition, boxSize)
-                          : null,
-                      onDoubleTap: _controlAllowed ? () => widget.session.control.sendDoubleClick() : null,
-                      child: SizedBox.expand(child: _buildFrame()),
+                            : null,
+                        onDoubleTapDown: _controlAllowed
+                            ? (d) => _doubleTapOk = _aim(d.localPosition, boxSize)
+                            : null,
+                        onDoubleTap: _controlAllowed
+                            ? () {
+                          if (_doubleTapOk) widget.session.control.sendDoubleClick();
+                        }
+                            : null,
+                        child: SizedBox.expand(child: _buildFrame()),
+                      ),
                     );
                   },
                 ),
+                if (_controlAllowed && !_zoomMode)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: ActionChip(
+                      avatar: Icon(_touchpadMode ? Icons.mouse : Icons.touch_app, size: 16),
+                      label: Text(_touchpadMode ? 'Touchpad' : 'Direct touch'),
+                      onPressed: () => setState(() => _touchpadMode = !_touchpadMode),
+                    ),
+                  ),
                 if (_chatOpen)
                   Positioned(
                     left: 0,

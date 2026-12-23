@@ -5,6 +5,7 @@ package com.example.untitled
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioTrack
+import android.os.Build
 import android.util.Log
 import java.util.concurrent.Executors
 
@@ -100,6 +101,11 @@ class AudioPlayerNative {
                 .setBufferSizeInBytes(size)
                 .setTransferMode(AudioTrack.MODE_STREAM)
                 .build()
+            // Android 12+ waits for a FULL buffer before a streaming track starts.
+            // MAX_QUEUED_MS never lets it fill, so lower the threshold.
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                t.setStartThresholdInFrames(r * PREBUFFER_MS / 1000)
+            }
             t.setVolume(if (muted) 0f else 1f)
             track = t
             rate = r
