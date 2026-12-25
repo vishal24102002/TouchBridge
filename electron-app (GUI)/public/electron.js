@@ -124,7 +124,17 @@ function checkPinnedFingerprint(host, socket) {
 // what actually protects the connection, not Node's built-in CA trust.
 function connectSecure(host, port, timeoutMs = 8000) {
   return new Promise((resolve, reject) => {
-    const socket = tls.connect({ host, port, rejectUnauthorized: false }, () => {
+    // "DEVICEID@relay-host:9000" goes through the relay; anything else is direct.
+    let target = { host, port };
+    if (host.includes('@')) {
+      const [deviceId, relay] = host.split('@');
+      const [relayHost, relayPort] = relay.split(':');
+      const raw = require('net').connect({ host: relayHost, port: Number(relayPort) || 9000 });
+      raw.on('error', reject);
+      raw.write(`JOIN ${deviceId} ${port}\n`);
+      target = { socket: raw };
+    }
+    const socket = tls.connect({ ...target, rejectUnauthorized: false }, () => {
       const check = checkPinnedFingerprint(host, socket);
       if (!check.ok) {
         socket.destroy();
@@ -398,6 +408,14 @@ async function startPythonServer() {
   // stdio defaults to ['pipe','pipe','pipe'], so pythonProc.stdin is
   // writable — that's how captured frames get delivered.
   pythonProc = spawn(bin, args, { cwd: serverDir });
+  startRelayAgent(bin, serverDir);
+  // Linux system sound needs pythonProc to exist, so start it here.
+  syncLinuxSystemAudio();
+  // Restart it once the server has settled (same as switching Mic -> System).
+  setTimeout(() => {
+    stopLinuxSystemAudio();
+    syncLinuxSystemAudio();
+  }, 3000);
 
   // Remote control is granted per connected device (see server.py's
   // ControlSession), and every connection now also has to pass password +
@@ -616,7 +634,28 @@ ipcMain.handle('setup-input-permission', async () => {
   });
 });
 
+// Makes this host reachable from other networks while it is hosting.
+let agentProc = null;
+function startRelayAgent(bin, serverDir) {
+  stopRelayAgent();
+  const relay = String(store.get('relayAddress', '')).trim();
+  if (!relay) return;
+  const [host, port] = relay.split(':');
+  const { id } = loadOrCreateDeviceIdentity();
+  agentProc = spawn(bin, ['-u', path.join(serverDir, 'agent.py'), host, id, port || '9000',
+    path.join(SERVER_CONFIG_DIR, 'relay_secret')], { cwd: serverDir });
+  const log = (d) => mainWindow?.webContents.send('server-log', `[relay] ${String(d).trim()}`);
+  agentProc.stdout.on('data', log);
+  agentProc.stderr.on('data', log);
+  agentProc.on('error', (e) => log(e.message));
+}
+function stopRelayAgent() {
+  agentProc?.kill();
+  agentProc = null;
+}
+
 function stopServer() {
+  stopRelayAgent();
   // Closing the capture window is what actually stops frames: it tears down
   // the whole renderer (getUserMedia stream, canvas, the capture loop's
   // setTimeout chain — everything), so there's no separate "stop capturing"
@@ -840,7 +879,7 @@ function syncLinuxSystemAudio() {
     clearTimeout(diag);
     if (parecProc === proc) parecProc = null;
     audioLog(e.code === 'ENOENT'
-      ? '[ERR] System-audio sharing needs `parec` (install pulseaudio-utils or pipewire-pulse).'
+      ? '[ERR] System-audio sharing needs `parec`. Install it with: sudo apt install pulseaudio-utils'
       : `[ERR] System-audio capture failed: ${e.message}`);
   });
   proc.on('close', (code) => {
@@ -851,7 +890,8 @@ function syncLinuxSystemAudio() {
     // Sound-server restarts / device changes end parec — try again a few times.
     if (parecRetries++ < 5) setTimeout(syncLinuxSystemAudio, 2000);
   });
-  audioLog('Audio sharing started (system sound)');
+  // Report success only once parec has really launched.
+  proc.on('spawn', () => audioLog('Audio sharing started (system sound)'));
 }
 
 function serverRunningOrStarting() { return !!pythonProc && !!captureWindow; }
@@ -878,6 +918,7 @@ ipcMain.on('capture-info', (_event, message) => {
 // ─── Create Window ────────────────────────────────────────────────────────────
 function createWindow() {
   mainWindow = new BrowserWindow({
+    icon: path.join(__dirname, 'icon.png'),
     width: 1200,
     height: 760,
     minWidth: 960,
@@ -887,6 +928,7 @@ function createWindow() {
     transparent: false,
     backgroundColor: '#0b0c10',
     webPreferences: {
+      devTools: isDev, // blocked in installed builds
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
@@ -902,17 +944,13 @@ function createWindow() {
 
   // TEMP DIAGNOSTIC: surfaces load failures (bad path, missing asset, etc.)
   // instead of failing silently and leaving a blank backgroundColor window.
-  // Remove the .catch() and the forced openDevTools() call below once the
+  // Remove the .catch() below once the
   // black-screen issue is confirmed fixed.
   mainWindow.loadURL(url).catch(err => {
     console.error('[loadURL] failed to load app:', err);
     mainWindow?.webContents.send('server-log', '[ERR] Failed to load UI: ' + err.message);
   });
 
-  if (isDev) mainWindow.webContents.openDevTools({ mode: 'detach' });
-  // TEMP: force DevTools open in production too, to inspect console errors
-  // on a packaged build. Remove this line once debugging is done.
-  else mainWindow.webContents.openDevTools({ mode: 'detach' });
 
   // Closing the window (✕ button): if nothing is being shared, quit
   // outright — there's no session running in the background worth
@@ -1181,6 +1219,9 @@ ipcMain.handle('screen-stream-stop', () => { stopScreenStream(); return { ok: tr
 let controlSocket = null;
 
 ipcMain.handle('control-connect', async (_, host, port, token) => {
+  // Never leave an earlier control connection open.
+  controlSocket?.destroy();
+  controlSocket = null;
   let socket;
   try {
     socket = await connectSecure(host, port || 9999, 8000);
@@ -1287,11 +1328,11 @@ ipcMain.handle('control-connect', async (_, host, port, token) => {
       }
     });
 
-    controlSocket.on('error', (e) => {
-      controlSocket = null;
+    socket.on('error', (e) => {
       if (!settled) { settled = true; resolve({ ok: false, error: e.message }); }
     });
-    controlSocket.on('close', () => {
+    socket.on('close', () => {
+      if (controlSocket !== socket) return; // already replaced or closed on purpose
       controlSocket = null;
       if (settled) mainWindow?.webContents.send('control-status', { granted: false, disconnected: true });
     });
@@ -1434,7 +1475,9 @@ ipcMain.handle('resolve-id', async (_, deviceId) => {
       if (settled) return;
       settled = true;
       try { socket.close(); } catch (e) { /* already closing */ }
-      resolve(result);
+      // Not found on this network: fall back to the relay, if one is set.
+      const relay = String(store.get('relayAddress', '')).trim();
+      resolve(!result.ok && relay ? { ok: true, ip: `${deviceId}@${relay}`, hostname: 'via relay' } : result);
     };
 
     const timeout = setTimeout(() => finish({ ok: false, error: 'No response — device may be offline or on a different network' }), 4000);

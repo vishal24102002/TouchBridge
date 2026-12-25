@@ -537,6 +537,10 @@ def _broadcast_clients():
     print(CLIENTS_MARKER + json.dumps(control_session.list_clients()), flush=True)
 
 
+# How long a dropped device may take to reconnect and keep its control grant.
+GRANT_RESUME_SECS = 300
+
+
 class ControlSession:
     """Tracks every open control-channel connection and who (if anyone)
     currently holds the exclusive control grant.
@@ -552,8 +556,11 @@ class ControlSession:
         self._clients = {}       # id -> {"conn": socket, "addr": ip, "connected_at": epoch}
         self._controller_id = None
         self._next_id = 1
+        self._grant_token = None   # session token the host granted control to
+        self._grant_expires = None # set once that device disconnects
 
-    def register(self, conn: socket.socket, addr, label: str = "") -> int:
+    def register(self, conn: socket.socket, addr, label: str = "", token: str = "") -> int:
+        stale = []
         with self._lock:
             cid = self._next_id
             self._next_id += 1
@@ -562,7 +569,24 @@ class ControlSession:
                 "addr": addr[0],
                 "connected_at": time.time(),
                 "label": label or addr[0],
+                "token": token,
             }
+            # The same session reconnecting replaces its old, dead connection.
+            for old_id, c in list(self._clients.items()):
+                if token and old_id != cid and c["token"] == token:
+                    stale.append(self._clients.pop(old_id)["conn"])
+                    if self._controller_id == old_id:
+                        self._controller_id = None
+            # Restore the grant if it belongs to this session and hasn't expired.
+            if token and token == self._grant_token and (
+                    self._grant_expires is None or time.time() < self._grant_expires):
+                self._controller_id = cid
+                self._grant_expires = None
+        for old_conn in stale:
+            try:
+                old_conn.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
         return cid
 
     def unregister(self, cid: int):
@@ -570,6 +594,7 @@ class ControlSession:
             self._clients.pop(cid, None)
             if self._controller_id == cid:
                 self._controller_id = None
+                self._grant_expires = time.time() + GRANT_RESUME_SECS
 
     def grant(self, cid: int) -> bool:
         """Give `cid` exclusive control, revoking anyone who had it."""
@@ -578,6 +603,8 @@ class ControlSession:
                 return False
             previous = self._controller_id
             self._controller_id = cid
+            self._grant_token = self._clients[cid]["token"]
+            self._grant_expires = None
         if previous is not None and previous != cid:
             self._notify(previous, "STATUS:REVOKED\n")
         self._notify(cid, "STATUS:GRANTED\n")
@@ -588,6 +615,8 @@ class ControlSession:
         with self._lock:
             previous = self._controller_id
             self._controller_id = None
+            self._grant_token = None
+            self._grant_expires = None
         if previous is not None:
             self._notify(previous, "STATUS:REVOKED\n")
 
@@ -796,7 +825,7 @@ def handle_control_client(conn: socket.socket, addr):
     # (security.PairingManager.request's `label`), so chat and the
     # Connected Devices list can show a friendly name instead of a raw IP.
     label = pairing_manager.label_for(token)
-    cid = control_session.register(conn, addr, label=label)
+    cid = control_session.register(conn, addr, label=label, token=token)
     log(f"Control client connected: {addr[0]} (id={cid}, label={label!r}, tier={tier.value})")
     _broadcast_clients()
 

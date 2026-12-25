@@ -229,7 +229,6 @@ async function startCapture() {
     const sourceId = await window.captureApi.getScreenSourceId();
     if (!sourceId) throw new Error('No screen source available');
     screenSourceId = sourceId;
-    syncAudio();
 
     // Request the display's exact physical size so Chromium doesn't resample.
     let width = 1920, height = 1080;
@@ -254,6 +253,10 @@ async function startCapture() {
     });
     video.srcObject = stream;
     await video.play();
+
+    // Start audio only once the screen stream is up (same as re-selecting it).
+    audio.stop();
+    syncAudio();
 
     video.requestVideoFrameCallback(onVideoFrame);
     // Idle refresh + safety net if the frame callback ever stalls.

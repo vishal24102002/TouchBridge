@@ -1,9 +1,9 @@
 {
   "name": "TouchBridge",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "TouchBridge - Modern Remote Desktop Client",
   "author": {
-    "name": "TouchBridge",
+    "name": "Vishal Sharma",
     "email": "vishalsharma659615@gmail.com"
   },
   "main": "build/electron.js",
@@ -55,6 +55,7 @@
       }
     ],
     "win": {
+      "icon": "build-resources/icon.ico",
       "target": [
         {
           "target": "nsis",
@@ -74,6 +75,7 @@
       "allowToChangeInstallationDirectory": false
     },
     "linux": {
+      "icon": "build-resources/icon.png",
       "target": [
         "AppImage",
         "deb"

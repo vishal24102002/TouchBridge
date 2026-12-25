@@ -7,6 +7,8 @@ export default function SettingsPage() {
   const { themeName, changeTheme } = useTheme();
 
   const [defaultHost, setDefaultHost] = useState('');
+  const [relayAddress, setRelayAddress] = useState('');
+  useEffect(() => { window.api?.get('relayAddress').then((v) => setRelayAddress(v || '')); }, []);
   const [screenPort, setScreenPort] = useState('8080');
   const [controlPort, setControlPort] = useState('9999');
   const [savedMsg, setSavedMsg] = useState('');
@@ -374,6 +376,23 @@ export default function SettingsPage() {
                     </div>
                   )}
                 </div>
+              </div>
+            </div>
+
+            {/* ── Relay (different networks) ── */}
+            <div>
+              <div className="settings-section-title">Relay Server</div>
+              <div className="field">
+                <label className="field-label">Address (host:port) — leave empty for LAN only</label>
+                <input
+                  className="field-input"
+                  placeholder="relay.example.com:9000"
+                  value={relayAddress}
+                  onChange={(e) => {
+                    setRelayAddress(e.target.value);
+                    window.api?.set('relayAddress', e.target.value.trim());
+                  }}
+                />
               </div>
             </div>
 
