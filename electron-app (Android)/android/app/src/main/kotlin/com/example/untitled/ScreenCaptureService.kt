@@ -99,6 +99,12 @@ class ScreenCaptureService : Service() {
         // TouchBridgeAccessibilityService reads this to scale incoming
         // deltas back up before moving the virtual cursor. Updated on
         // every captured frame in imageToJpeg() below.
+        // Size of the frames viewers receive (0 until capture starts).
+        @Volatile var frameWidth = 0
+            private set
+        @Volatile var frameHeight = 0
+            private set
+
         @Volatile
         var captureScaleFactor: Float = 1f
             private set
@@ -359,6 +365,8 @@ class ScreenCaptureService : Service() {
         val w = ((nativeWidth * scale).toInt() and 1.inv()).coerceAtLeast(2)
         val h = ((nativeHeight * scale).toInt() and 1.inv()).coerceAtLeast(2)
         captureScaleFactor = longSide.toFloat() / maxOf(w, h)
+        frameWidth = w
+        frameHeight = h
 
         val thread = HandlerThread("tb-jpeg").also { it.start() }
         val handler = Handler(thread.looper)
@@ -525,6 +533,8 @@ class ScreenCaptureService : Service() {
         encoder = enc
         h264Config = null
         captureScaleFactor = nativeLong.toFloat() / maxOf(encW, encH)
+        frameWidth = encW
+        frameHeight = encH
         attachSurface(projection, surface, encW, encH)
         activeCodec = CODEC_H264
         Log.i(TAG, "H.264 encoder: ${encW}x$encH @ ${bitrate / 1000} kbps (minimal=$minimal)")

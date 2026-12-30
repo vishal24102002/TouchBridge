@@ -77,7 +77,7 @@ class H264TextureDecoder(
 
     private fun isPayload(p: ByteArray): Boolean =
         p.size > 5 && p[0] == 0x54.toByte() && p[1] == 0x42.toByte() &&
-            p[2] == 0x48.toByte() && p[3] == 0x34.toByte()
+                p[2] == 0x48.toByte() && p[3] == 0x34.toByte()
 
     private fun decode(payload: ByteArray, isKey: Boolean) {
         if (isKey) {
@@ -154,7 +154,7 @@ class H264TextureDecoder(
     private fun reportOutputSize(f: MediaFormat) {
         try {
             val hasCrop = f.containsKey("crop-left") && f.containsKey("crop-right") &&
-                f.containsKey("crop-top") && f.containsKey("crop-bottom")
+                    f.containsKey("crop-top") && f.containsKey("crop-bottom")
             val w = if (hasCrop) f.getInteger("crop-right") - f.getInteger("crop-left") + 1
             else f.getInteger(MediaFormat.KEY_WIDTH)
             val h = if (hasCrop) f.getInteger("crop-bottom") - f.getInteger("crop-top") + 1
@@ -181,7 +181,7 @@ class H264TextureDecoder(
         handler.post {
             closeCodec()
             surface.release()
-            entry.release()
+            mainHandler.post { entry.release() } // Flutter textures: main thread only
             thread.quitSafely()
         }
     }

@@ -2,6 +2,7 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 import 'package:flutter/material.dart';
 import 'package:provider/provider.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../services/audio_player_channel.dart';
 import '../services/device_info_service.dart';
 import '../services/h264_decoder_channel.dart';
@@ -19,12 +20,26 @@ class ClientScreen extends StatefulWidget {
   State<ClientScreen> createState() => _ClientScreenState();
 }
 
-class _ClientScreenState extends State<ClientScreen> {
+class _ClientScreenState extends State<ClientScreen> with WidgetsBindingObserver {
+  bool _wasPaused = false;
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      _wasPaused = true;
+      _session.screen.paused = true;
+    } else if (state == AppLifecycleState.resumed && _wasPaused) {
+      _wasPaused = false;
+      if (_connected) _session.resume();
+    }
+  }
+
   late final TextEditingController _hostController;
   late final TextEditingController _idController;
   late final TextEditingController _passwordController;
   late final TextEditingController _labelController;
   final RemoteSession _session = RemoteSession();
+  final _relayController = TextEditingController();
 
   _ConnectBy _connectBy = _ConnectBy.ip;
   bool _resolving = false;
@@ -35,6 +50,17 @@ class _ClientScreenState extends State<ClientScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    _session.screen.connectionState.listen((state) {
+      // The stream gave up: leave the remote view.
+      if (state.name == 'disconnected' && mounted && _connected) {
+        _disconnect();
+        setState(() => _error = 'The host stopped sharing or is unreachable');
+      }
+    });
+    SharedPreferences.getInstance().then((prefs) {
+      if (mounted) _relayController.text = prefs.getString('relay_address') ?? '';
+    });
     final settings = context.read<SettingsService>();
     _hostController = TextEditingController(text: settings.defaultHost);
     _idController = TextEditingController();
@@ -157,11 +183,13 @@ class _ClientScreenState extends State<ClientScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     _session.dispose();
     _hostController.dispose();
     _idController.dispose();
     _passwordController.dispose();
     _labelController.dispose();
+    _relayController.dispose();
     super.dispose();
   }
 
@@ -243,9 +271,14 @@ class _ClientScreenState extends State<ClientScreen> {
                     ),
                   const SizedBox(height: 4),
                   if (_connectBy == _ConnectBy.id)
-                    Text(
-                      'Only works on the same Wi-Fi/LAN as the host.',
-                      style: TextStyle(fontSize: 11, color: theme.textSecondary, fontFamily: 'monospace'),
+                    TextField(
+                      controller: _relayController,
+                      decoration: const InputDecoration(
+                        labelText: 'Relay server (for other networks)',
+                        hintText: 'relay.example.com:9000',
+                      ),
+                      onChanged: (v) async =>
+                          (await SharedPreferences.getInstance()).setString('relay_address', v.trim()),
                     ),
                   const SizedBox(height: 16),
                   Row(
@@ -430,6 +463,7 @@ class _RemoteView extends StatefulWidget {
 }
 
 class _RemoteViewState extends State<_RemoteView> {
+  final List<dynamic> _subs = [];
   Uint8List? _latestFrame;
 
   // H.264 frames are decoded natively into a Flutter texture; JPEG/PNG frames
@@ -501,41 +535,41 @@ class _RemoteViewState extends State<_RemoteView> {
   void initState() {
     super.initState();
     _controlAllowed = widget.session.control.allowed;
-    widget.session.screen.frames.listen((frame) {
+    _subs.add(widget.session.screen.frames.listen((frame) {
       if (mounted) setState(() {
         _latestFrame = frame;
         _videoMode = false;
       });
       _updateFrameDimensions(frame);
-    });
-    widget.session.screen.videoFrames.listen(_onVideoFrame);
+    }));
+    _subs.add(widget.session.screen.videoFrames.listen(_onVideoFrame));
     // Settings → Audio decides whether host audio starts muted; the speaker
     // button in the bottom bar toggles it for this session.
     _audioMuted = !context.read<SettingsService>().playRemoteAudio;
     AudioPlayerChannel.setMuted(_audioMuted);
-    widget.session.screen.audioFrames.listen((chunk) {
+    _subs.add(widget.session.screen.audioFrames.listen((chunk) {
       if (!mounted) return;
       if (!_hasAudio) setState(() => _hasAudio = true);
       if (!_audioMuted) AudioPlayerChannel.play(chunk);
-    });
-    _decoder.onSize.listen((size) {
+    }));
+    _subs.add(_decoder.onSize.listen((size) {
       if (mounted) {
         setState(() {
           _frameWidth = size.width.round();
           _frameHeight = size.height.round();
         });
       }
-    });
-    widget.session.control.onGrantChanged.listen((granted) {
+    }));
+    _subs.add(widget.session.control.onGrantChanged.listen((granted) {
       if (mounted) setState(() => _controlAllowed = granted);
-    });
-    widget.session.control.onChatStateChanged.listen((on) {
+    }));
+    _subs.add(widget.session.control.onChatStateChanged.listen((on) {
       if (mounted) setState(() => _chatEnabled = on);
-    });
-    widget.session.control.onChat.listen((msg) {
+    }));
+    _subs.add(widget.session.control.onChat.listen((msg) {
       if (mounted) setState(() => _chatMessages.add(msg));
-    });
-    widget.session.control.onError.listen((line) {
+    }));
+    _subs.add(widget.session.control.onError.listen((line) {
       if (!mounted) return;
       if (line.startsWith('NOCAP:')) {
         setState(() => _capabilityNote = line.substring('NOCAP:'.length));
@@ -544,7 +578,7 @@ class _RemoteViewState extends State<_RemoteView> {
           const SnackBar(content: Text('Chat is currently disabled by the host')),
         );
       }
-    });
+    }));
   }
 
   Future<void> _onVideoFrame(Uint8List frame) async {
@@ -579,6 +613,9 @@ class _RemoteViewState extends State<_RemoteView> {
 
   @override
   void dispose() {
+    for (final sub in _subs) {
+      sub.cancel();
+    }
     AudioPlayerChannel.release();
     _decoder.release();
     _typeController.dispose();

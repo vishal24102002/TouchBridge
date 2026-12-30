@@ -257,6 +257,7 @@ class HostServerService {
     final addr = client.remoteAddress.address;
     var streaming = false;
     try {
+      client.setOption(SocketOption.tcpNoDelay, true);
       final buf = BytesBuilder(copy: false);
       final gotLine = Completer<void>();
       late StreamSubscription sub;
@@ -319,6 +320,9 @@ class HostServerService {
     int? cid;
     String label = addr;
     var lineBuf = '';
+    try {
+      client.setOption(SocketOption.tcpNoDelay, true);
+    } catch (_) {}
 
     final authTimeout = Timer(const Duration(seconds: 10), () {
       if (!authenticated) {
@@ -416,7 +420,11 @@ class HostServerService {
   /// handshake line already told the client this tier is 'limited' —
   /// this isn't the place to surface that per-command.
   void _handleCommand(String cmd) {
-    _log('Input: $cmd');
+    // Never log moves: each log line rebuilds the whole Server screen, and
+    // typed keys don't belong in a log either.
+    if (!cmd.startsWith('mouse_move') && !cmd.startsWith('kb:') && !cmd.startsWith('key:')) {
+      _log('Input: $cmd');
+    }
     InputInjectionChannel.sendCommand(cmd);
   }
 
@@ -511,7 +519,7 @@ bool _isAudioPayload(Uint8List p) =>
 
 class _ScreenHub {
   static const _maxGopFrames = 900;
-  static const _maxBacklog = 20;
+  static const _maxBacklog = 90; // more than one 2 s GOP at 30 fps
   static const _sendTimeout = Duration(seconds: 5);
   static const _keepalive = Duration(seconds: 5);
   static const _revalidate = Duration(seconds: 2);

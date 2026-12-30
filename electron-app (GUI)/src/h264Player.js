@@ -14,7 +14,7 @@
 //     showing a corrupted picture or building up lag.
 // Output frames are painted newest-wins from requestAnimationFrame.
 
-const MAX_DECODE_QUEUE = 8;
+const MAX_DECODE_QUEUE = 30; // Wi-Fi delivers frames in bursts
 
 export function isH264Payload(u8) {
   return u8.length > 5 && u8[0] === 0x54 && u8[1] === 0x42 && u8[2] === 0x48 && u8[3] === 0x34;

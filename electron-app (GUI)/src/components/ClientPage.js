@@ -469,6 +469,7 @@ export default function ClientPage() {
       setLastCmdStatus(res.description || 'Host has no input capability');
       return;
     }
+    androidRef.current = res.platform === 'android';
     if (res.granted) {
       setControlPending(false);
       setControlEnabled(true);
@@ -536,8 +537,41 @@ export default function ClientPage() {
   // command per frame instead of one per mouse event, with the sub-pixel
   // remainder carried over so slow movements aren't lost.
   const moveAcc = useRef({ dx: 0, dy: 0, raf: 0 });
+  // Android hosts get the pointer's exact position inside the remote picture
+  // (0..1), so the two cursors cannot drift apart. Desktop hosts keep deltas.
+  const androidRef = useRef(false);
+  const absRef = useRef({ point: null, raf: 0 });
+  const pressRef = useRef(null);
+  const wheelRef = useRef({ x: 0, y: 0, timer: 0 });
+
+  const framePoint = (e, clamp) => {
+    const el = viewModeRef.current === 'video' ? canvasRef.current : imgRef.current;
+    if (!el) return null;
+    const w = el.naturalWidth || el.width, h = el.naturalHeight || el.height;
+    const r = el.getBoundingClientRect(); // already includes zoom and scroll
+    if (!w || !h || !r.width || !r.height) return null;
+    const s = Math.min(r.width / w, r.height / h); // objectFit: contain
+    let x = (e.clientX - r.left - (r.width - w * s) / 2) / (w * s);
+    let y = (e.clientY - r.top - (r.height - h * s) / 2) / (h * s);
+    if (!clamp && (x < 0 || x > 1 || y < 0 || y > 1)) return null; // black border
+    x = Math.min(1, Math.max(0, x));
+    y = Math.min(1, Math.max(0, y));
+    return { x, y };
+  };
+  const fmt = (p) => `${p.x.toFixed(4)},${p.y.toFixed(4)}`;
+
   const sendMouseMove = (e) => {
     if (!controlEnabled) return;
+    if (androidRef.current) {
+      const m = absRef.current;
+      m.point = framePoint(e, false);
+      if (!m.point || m.raf) return;
+      m.raf = requestAnimationFrame(() => {
+        m.raf = 0;
+        if (m.point) window.api?.controlSend(`mouse_move_abs:${fmt(m.point)}`);
+      });
+      return;
+    }
     const a = moveAcc.current;
     // Compensate for zoom: at 2x zoom, 10px of screen movement is 5px remotely.
     a.dx += e.movementX / zoom;
@@ -552,8 +586,55 @@ export default function ClientPage() {
     });
   };
 
+  // Android: decide on release whether it was a tap, a drag or a long press.
+  const finishPress = (e) => {
+    const press = pressRef.current;
+    pressRef.current = null;
+    if (!press) return;
+    const end = framePoint(e, true);
+    if (!end) return;
+    const held = Date.now() - press.time;
+    const moved = Math.hypot(e.clientX - press.clientX, e.clientY - press.clientY);
+    if (moved > 6) {
+      sendCmd(`mouse_swipe:${fmt(press.point)},${fmt(end)},${Math.min(held, 1000)}`);
+    } else if (held > 500) {
+      sendCmd(`mouse_swipe:${fmt(press.point)},${fmt(press.point)},700`);
+    } else {
+      window.api?.controlSend(`mouse_move_abs:${fmt(press.point)}`);
+      sendCmd('mouse_click'); // two quick clicks arrive as a double tap
+    }
+  };
+
+  const sendWheel = (e) => {
+    if (!controlEnabled || !androidRef.current) return;
+    const w = wheelRef.current;
+    w.x += e.deltaX;
+    w.y += e.deltaY;
+    if (w.timer) return;
+    // One swipe at a time: a new gesture would cancel the one still running.
+    w.timer = setTimeout(() => {
+      const notches = (v) => (v ? Math.sign(v) * Math.min(5, Math.max(1, Math.round(Math.abs(v) / 100))) : 0);
+      const h = notches(w.x), v = notches(w.y);
+      w.x = 0; w.y = 0; w.timer = 0;
+      if (h || v) window.api?.controlSend(`scroll:${h},${v}`);
+    }, 200);
+  };
+
   const sendMouseClick = async (e) => {
     if (!controlEnabled) return;
+    if (androidRef.current && e.button === 0) {
+      const point = framePoint(e, false);
+      if (!point) return;
+      e.preventDefault(); // no text selection while dragging
+      pressRef.current = { point, time: Date.now(), clientX: e.clientX, clientY: e.clientY };
+      window.addEventListener('mouseup', finishPress, { once: true });
+      return;
+    }
+    if (androidRef.current) {
+      const point = framePoint(e, false);
+      if (!point) return;
+      window.api?.controlSend(`mouse_move_abs:${fmt(point)}`);
+    }
     if (e.button === 2) sendCmd('mouse_right_click');
     else if (e.detail === 2) sendCmd('mouse_double_click');
     else sendCmd('mouse_click');
@@ -830,6 +911,7 @@ export default function ClientPage() {
               }}
               onMouseMove={controlEnabled ? sendMouseMove : undefined}
               onMouseDown={controlEnabled ? sendMouseClick : undefined}
+              onWheel={controlEnabled ? sendWheel : undefined}
               onContextMenu={e => controlEnabled && e.preventDefault()}
             >
               {hasFrame ? (

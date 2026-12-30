@@ -1235,6 +1235,8 @@ ipcMain.handle('control-connect', async (_, host, port, token) => {
   return new Promise((resolve) => {
     let buf = '';
     let infoReceived = false;
+    let hostDisplay = '';
+    let hostPlatform = '';
     let settled = false;
 
     controlSocket.on('data', (chunk) => {
@@ -1267,14 +1269,17 @@ ipcMain.handle('control-connect', async (_, host, port, token) => {
         }
 
         if (line.startsWith('INFO:')) {
-          const [idStr, tier, display, ...rest] = line.slice('INFO:'.length).split(':');
+          const [idStr, tier, display, platform, ...rest] = line.slice('INFO:'.length).split(':');
           mainWindow?.webContents.send('control-info', {
             id: Number(idStr),
             tier,
             display,
+            platform,
             description: rest.join(':'),
           });
           infoReceived = true;
+          hostDisplay = display;
+          hostPlatform = platform;
           continue;
         }
 
@@ -1283,7 +1288,7 @@ ipcMain.handle('control-connect', async (_, host, port, token) => {
           const granted = status === 'GRANTED';
           if (!settled && infoReceived) {
             settled = true;
-            resolve({ ok: true, capable: true, granted });
+            resolve({ ok: true, capable: true, granted, display: hostDisplay, platform: hostPlatform });
           } else if (settled) {
             // A later grant/revoke pushed mid-session — not the initial handshake.
             mainWindow?.webContents.send('control-status', { granted });

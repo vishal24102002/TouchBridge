@@ -20,7 +20,7 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.Settings
+import android.util.DisplayMetrics
 import android.util.Log
 import android.view.Gravity
 import android.view.KeyEvent
@@ -125,6 +125,8 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
                 cmd == "mouse_double_click" -> dispatchDoubleTap(cursorX, cursorY)
                 cmd.startsWith("mouse_move_abs:") -> handleMouseMoveAbsolute(cmd.removePrefix("mouse_move_abs:"))
                 cmd.startsWith("mouse_move:") -> handleMouseMove(cmd.removePrefix("mouse_move:"))
+                cmd.startsWith("mouse_swipe:") -> handleSwipe(cmd.removePrefix("mouse_swipe:"))
+                cmd.startsWith("kb:") -> handleKeyboard(cmd.removePrefix("kb:"))
                 cmd.startsWith("scroll:") -> handleScroll(cmd.removePrefix("scroll:"))
                 cmd.startsWith("key:") -> typeText(cmd.removePrefix("key:"))
                 cmd.startsWith("shortcut:") -> handleShortcut(cmd.removePrefix("shortcut:"))
@@ -144,13 +146,85 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
     }
 
     // ── Virtual cursor ──────────────────────────────────────────────────────
+    // Real size of the whole display (including status/navigation bars), the
+    // same area the screen capture shows. Re-read every time so rotation works.
     private fun ensureScreenSize() {
-        if (screenWidth > 0 && screenHeight > 0) return
-        val metrics = resources.displayMetrics
+        val metrics = DisplayMetrics()
+        val wm = getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        @Suppress("DEPRECATION")
+        wm.defaultDisplay.getRealMetrics(metrics)
+        val first = screenWidth == 0
         screenWidth = metrics.widthPixels
         screenHeight = metrics.heightPixels
-        cursorX = screenWidth / 2f
-        cursorY = screenHeight / 2f
+        if (first) {
+            cursorX = screenWidth / 2f
+            cursorY = screenHeight / 2f
+        }
+    }
+
+    /// Converts a 0..1 position in the transmitted frame to screen pixels,
+    /// allowing for the thin black bars the mirror adds when the frame's
+    /// aspect ratio was rounded for the encoder.
+    private fun toScreen(fx: Float, fy: Float): Pair<Float, Float> {
+        ensureScreenSize()
+        var x = fx * screenWidth
+        var y = fy * screenHeight
+        val fw = ScreenCaptureService.frameWidth
+        val fh = ScreenCaptureService.frameHeight
+        if (fw > 0 && fh > 0) {
+            val s = minOf(fw.toFloat() / screenWidth, fh.toFloat() / screenHeight)
+            x = (fx * fw - (fw - screenWidth * s) / 2f) / s
+            y = (fy * fh - (fh - screenHeight * s) / 2f) / s
+        }
+        return Pair(x.coerceIn(0f, (screenWidth - 1).toFloat()), y.coerceIn(0f, (screenHeight - 1).toFloat()))
+    }
+
+    /// mouse_swipe:x1,y1,x2,y2,ms — a mouse drag (or press-and-hold) on the viewer.
+    private fun handleSwipe(payload: String) {
+        val p = payload.split(",").mapNotNull { it.toFloatOrNull() }
+        if (p.size != 5) return
+        val (x1, y1) = toScreen(p[0], p[1])
+        val (x2, y2) = toScreen(p[2], p[3])
+        val path = Path().apply {
+            moveTo(x1, y1)
+            if (x1 != x2 || y1 != y2) lineTo(x2, y2)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, p[4].toLong().coerceIn(50L, 3000L))
+        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        cursorX = x2
+        cursorY = y2
+        updateOverlayPosition()
+    }
+
+    /// kb:<mods>|<key> — the laptop's physical keyboard.
+    private fun handleKeyboard(payload: String) {
+        val sep = payload.indexOf('|')
+        if (sep < 0) return
+        val mods = payload.substring(0, sep).split(",")
+        val key = payload.substring(sep + 1)
+        if (mods.any { it == "ctrl" || it == "alt" || it == "meta" }) return // no Android equivalent
+        when {
+            key == "space" -> typeText(" ")
+            key == "backspace" -> backspace()
+            key == "esc" -> performGlobalAction(GLOBAL_ACTION_BACK)
+            key == "enter" -> pressEnter()
+            key.codePointCount(0, key.length) == 1 -> typeText(key)
+        }
+    }
+
+    private fun pressEnter() {
+        val node = findFocusedEditable() ?: return
+        if (node.isMultiLine) {
+            typeText("\n")
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            node.performAction(AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id)
+        }
+    }
+
+    /// The field's real contents (an empty field reports its hint as text).
+    private fun currentText(node: AccessibilityNodeInfo): String {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && node.isShowingHintText) return ""
+        return node.text?.toString() ?: ""
     }
 
     private fun handleMouseMove(payload: String) {
@@ -184,9 +258,9 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
         if (parts.size != 2) return
         val fx = parts[0].toFloatOrNull() ?: return
         val fy = parts[1].toFloatOrNull() ?: return
-        ensureScreenSize()
-        cursorX = (fx * screenWidth).coerceIn(0f, (screenWidth - 1).toFloat())
-        cursorY = (fy * screenHeight).coerceIn(0f, (screenHeight - 1).toFloat())
+        val (x, y) = toScreen(fx, fy)
+        cursorX = x
+        cursorY = y
         updateOverlayPosition()
     }
 
@@ -273,15 +347,14 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
             Log.w(TAG, "No focused editable field — can't type '$text'")
             return
         }
-        val current = node.text?.toString() ?: ""
-        setNodeText(node, current + text)
+        setNodeText(node, currentText(node) + text)
         @Suppress("DEPRECATION")
         node.recycle()
     }
 
     private fun backspace() {
         val node = findFocusedEditable() ?: return
-        val current = node.text?.toString() ?: ""
+        val current = currentText(node)
         if (current.isNotEmpty()) setNodeText(node, current.dropLast(1))
         @Suppress("DEPRECATION")
         node.recycle()
@@ -363,21 +436,25 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
     // ── Optional visual cursor overlay ──────────────────────────────────────
     private fun ensureOverlay() {
         if (overlayView != null) return
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O) return
-        if (!Settings.canDrawOverlays(this)) return
 
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val cursor = CursorView(this)
         val size = (28 * resources.displayMetrics.density).toInt()
         val params = WindowManager.LayoutParams(
             size, size,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                     WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
-                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         )
         params.gravity = Gravity.TOP or Gravity.START
+        // Same origin as the captured screen, including the notch / status bar.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            params.layoutInDisplayCutoutMode =
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
 
         try {
             windowManager?.addView(cursor, params)

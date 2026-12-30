@@ -107,17 +107,32 @@ Future<SecureSocket> connectPinnedTls(String host, int port, {Duration? timeout}
   String? presentedFingerprint;
   CertificateChangedException? mismatch;
 
-  final socket = await SecureSocket.connect(
-    host,
-    port,
-    timeout: timeout,
-    onBadCertificate: (cert) {
-      // Self-signed certs always fail normal chain validation — that's
-      // expected. We do our own trust decision here instead.
-      presentedFingerprint = _sha256Fingerprint(cert);
-      return true; // don't let dart:io reject the handshake itself
-    },
-  );
+  bool accept(X509Certificate cert) {
+    // Self-signed certs always fail normal chain validation — that's
+    // expected. We do our own trust decision here instead.
+    presentedFingerprint = _sha256Fingerprint(cert);
+    return true; // don't let dart:io reject the handshake itself
+  }
+
+  // "DEVICEID@relay-host:9000" goes through the relay; anything else is direct.
+  final SecureSocket socket;
+  if (host.contains('@')) {
+    final parts = host.split('@');
+    final relay = parts[1].split(':');
+    final raw = await Socket.connect(relay[0], relay.length > 1 ? int.parse(relay[1]) : 9000, timeout: timeout);
+    try {
+      raw.add(utf8.encode('JOIN ${parts[0]} $port\n'));
+      await raw.flush();
+      var handshake = SecureSocket.secure(raw, host: relay[0], onBadCertificate: accept);
+      if (timeout != null) handshake = handshake.timeout(timeout);
+      socket = await handshake;
+    } catch (_) {
+      raw.destroy();
+      rethrow;
+    }
+  } else {
+    socket = await SecureSocket.connect(host, port, timeout: timeout, onBadCertificate: accept);
+  }
 
   final fp = presentedFingerprint ?? _sha256Fingerprint(socket.peerCertificate!);
   final pinned = await CertPinStore.get(host);
@@ -191,6 +206,11 @@ class ScreenFrameClient {
   SecureSocket? _socket;
   bool _closing = false;
   Timer? _retryTimer;
+  bool _opening = false;
+  int _failures = 0;
+
+  /// Set while the app is in the background, so failed retries don't end the session.
+  bool paused = false;
 
   final _frameController = StreamController<Uint8List>.broadcast();
   final _videoController = StreamController<Uint8List>.broadcast();
@@ -302,14 +322,30 @@ class ScreenFrameClient {
     _retryTimer?.cancel();
     _retryTimer = Timer(delay, () async {
       if (_closing) return;
+      _opening = true;
       final ok = await _open(const Duration(seconds: 6));
+      _opening = false;
       if (_closing) return;
       if (ok) {
+        _failures = 0;
         _stateController.add(ConnectionState.connected);
+      } else if (!paused && ++_failures >= 3) {
+        disconnect(); // the host has stopped or is unreachable
       } else {
         _scheduleRetry(const Duration(seconds: 2));
       }
     });
+  }
+
+  /// Replaces a socket that may have died while the phone was asleep.
+  void restart() {
+    if (_closing || _opening) return;
+    _failures = 0;
+    final old = _socket;
+    _socket = null;
+    old?.destroy();
+    _stateController.add(ConnectionState.connecting);
+    _scheduleRetry(Duration.zero);
   }
 
   void disconnect() {
@@ -377,6 +413,11 @@ class ControlChannelClient {
   /// (STATUS:GRANTED). Starts false — every device connects view-only.
   bool allowed = false;
 
+  bool get isOpen => _socket != null;
+
+  /// Called when the connection drops without disconnect() being called.
+  void Function()? onClosed;
+
   /// Host's reported input-capability tier + description, from the INFO
   /// handshake line — surfaced in the UI so "why can't I click anything"
   /// has an answer when the host genuinely has no input backend.
@@ -396,6 +437,7 @@ class ControlChannelClient {
   Future<void> connect(String host, int port, String token,
       {Duration timeout = const Duration(seconds: 8)}) async {
     allowed = false;
+    _lineBuf.clear();
     final socket = await connectPinnedTls(host, port, timeout: timeout);
     _socket = socket;
 
@@ -429,11 +471,17 @@ class ControlChannelClient {
       },
       onDone: () {
         allowed = false;
+        _socket = null;
+        if (!_statusController.isClosed) _statusController.add(false);
         if (!handshakeDone.isCompleted) handshakeDone.complete();
+        onClosed?.call();
       },
       onError: (_) {
+        _socket = null;
         if (!handshakeDone.isCompleted) handshakeDone.complete();
+        onClosed?.call();
       },
+      cancelOnError: true,
     );
 
     socket.add(utf8.encode('AUTH:$token\n'));
@@ -582,6 +630,34 @@ class RemoteSession {
   final PairingClient _pairing = PairingClient();
 
   String? token;
+  String? _host;
+  int? _controlPort;
+  bool _active = false;
+  bool _reconnecting = false;
+
+  Future<void> reconnectControl() async {
+    if (!_active || _reconnecting) return;
+    _reconnecting = true;
+    control.disconnect();
+    try {
+      await control.connect(_host!, _controlPort!, token!);
+    } catch (_) {
+      // retried below
+    }
+    _reconnecting = false;
+    if (!_active) {
+      control.disconnect();
+    } else if (!control.isOpen) {
+      Future.delayed(const Duration(seconds: 2), reconnectControl);
+    }
+  }
+
+  /// Call when the app returns from the lock screen or background.
+  void resume() {
+    screen.paused = false;
+    screen.restart();
+    reconnectControl();
+  }
 
   /// Full flow: pair (password + wait for host accept) -> open screen +
   /// control channels with the resulting token. Throws
@@ -598,20 +674,29 @@ class RemoteSession {
     token = await _pairing.pair(host, pairPort, password, label);
     await screen.connect(host, screenPort, token!);
     await control.connect(host, controlPort, token!);
+    _host = host;
+    _controlPort = controlPort;
+    _active = true;
+    control.onClosed = () => Future.delayed(const Duration(seconds: 2), reconnectControl);
   }
 
   /// Resolves a 9-digit Device ID to an IP over the local network.
   static Future<String?> resolveDeviceId(String deviceId) async {
     final result = await DiscoveryResolver().resolveId(deviceId);
-    return result?.ip;
+    if (result != null) return result.ip;
+    // Not on this network: fall back to the relay, if one is set.
+    final relay = (await SharedPreferences.getInstance()).getString('relay_address') ?? '';
+    return relay.isEmpty ? null : '$deviceId@$relay';
   }
 
   void disconnect() {
+    _active = false;
     screen.disconnect();
     control.disconnect();
   }
 
   void dispose() {
+    _active = false;
     screen.dispose();
     control.dispose();
   }

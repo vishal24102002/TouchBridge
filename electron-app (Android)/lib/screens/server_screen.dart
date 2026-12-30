@@ -222,240 +222,252 @@ class _ServerScreenState extends State<ServerScreen> with WidgetsBindingObserver
     final theme = settings.currentTheme;
     final scheme = Theme.of(context).colorScheme;
 
-    return Scaffold(
-      appBar: buildSubAppBar(
-        context,
-        plainPart: 'Server',
-        accentPart: 'Mode',
-        actions: [
-          IconButton(
-            tooltip: 'Chat',
-            onPressed: () => setState(() => _chatOpen = !_chatOpen),
-            icon: Badge(
-              isLabelVisible: _chatMessages.isNotEmpty && !_chatOpen,
-              child: const Icon(Icons.chat_bubble_outline_rounded, size: 20),
+    // Leaving this screen stops the server, so block "back" while it runs
+    // (a remote Esc is delivered to the phone as "back").
+    return PopScope(
+      canPop: !_running,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop) {
+          ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('Stop the server before leaving this screen')),
+          );
+        }
+      },
+      child: Scaffold(
+        appBar: buildSubAppBar(
+          context,
+          plainPart: 'Server',
+          accentPart: 'Mode',
+          actions: [
+            IconButton(
+              tooltip: 'Chat',
+              onPressed: () => setState(() => _chatOpen = !_chatOpen),
+              icon: Badge(
+                isLabelVisible: _chatMessages.isNotEmpty && !_chatOpen,
+                child: const Icon(Icons.chat_bubble_outline_rounded, size: 20),
+              ),
             ),
-          ),
-          Padding(
-            padding: const EdgeInsets.only(right: 16, left: 4),
-            child: StatusPill(
-              label: _running ? 'ONLINE' : 'OFFLINE',
-              color: _running ? theme.primary : scheme.onSurface.withValues(alpha: 0.4),
+            Padding(
+              padding: const EdgeInsets.only(right: 16, left: 4),
+              child: StatusPill(
+                label: _running ? 'ONLINE' : 'OFFLINE',
+                color: _running ? theme.primary : scheme.onSurface.withValues(alpha: 0.4),
+              ),
             ),
-          ),
-        ],
-      ),
-      body: SafeArea(
-        child: Stack(
-          children: [
-            ListView(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
-              children: [
-                OutlinedPanel(
-                  child: Row(
-                    children: [
-                      Expanded(
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            const KickerLabel('Your IP Address'),
-                            const SizedBox(height: 8),
-                            Text(
-                              _ip,
-                              style: const TextStyle(
-                                fontFamily: 'monospace',
-                                fontSize: 26,
-                                fontWeight: FontWeight.bold,
-                              ),
-                              overflow: TextOverflow.ellipsis,
-                            ),
-                          ],
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      OutlinedButton.icon(
-                        onPressed: _ip == '—' || _ip == 'Unavailable'
-                            ? null
-                            : () {
-                          Clipboard.setData(ClipboardData(text: _ip));
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(content: Text('IP copied to clipboard')),
-                          );
-                        },
-                        icon: const Icon(Icons.copy_rounded, size: 16),
-                        label: const Text('Copy'),
-                        style: OutlinedButton.styleFrom(
-                          foregroundColor: theme.primary,
-                          side: BorderSide(color: theme.primary.withValues(alpha: 0.5)),
-                          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                // 2-column info grid — reads cleanly on narrow phones,
-                // unlike a 3-across Row which crowds/truncates on smaller
-                // screens.
-                GridView.count(
-                  crossAxisCount: 2,
-                  shrinkWrap: true,
-                  physics: const NeverScrollableScrollPhysics(),
-                  mainAxisSpacing: 12,
-                  crossAxisSpacing: 12,
-                  childAspectRatio: 2.6,
-                  children: [
-                    _InfoTile(label: 'Hostname', value: _hostname, mono: true),
-                    _InfoTile(label: 'Screen Port', value: '${settings.screenPort}'),
-                    _InfoTile(label: 'Control Port', value: '${settings.controlPort}'),
-                    const _InfoTile(label: 'Pairing Port', value: '9997'),
-                  ],
-                ),
-                const SizedBox(height: 12),
-
-                _DeviceIdentityPanel(
-                  deviceId: _deviceId,
-                  password: _password,
-                  showPassword: _showPassword,
-                  onToggleShow: () => setState(() => _showPassword = !_showPassword),
-                  onRegenerate: _regeneratePassword,
-                  newPasswordController: _newPasswordController,
-                  onSetPassword: _setCustomPassword,
-                  message: _passwordMsg,
-                ),
-                const SizedBox(height: 12),
-
-                _InputCapabilityPanel(
-                  accessibilityEnabled: _accessibilityEnabled,
-                  overlayGranted: _overlayGranted,
-                  onOpenAccessibilitySettings: InputInjectionChannel.openAccessibilitySettings,
-                  onRequestOverlay: InputInjectionChannel.requestOverlayPermission,
-                  onRefresh: _refreshInputPermissions,
-                ),
-                const SizedBox(height: 12),
-
-                if (_pending.isNotEmpty) ...[
-                  _PendingRequestsPanel(
-                    pending: _pending,
-                    onAccept: (id) => _server.acceptPairing(id),
-                    onDeny: (id) => _server.denyPairing(id),
-                  ),
-                  const SizedBox(height: 12),
-                ],
-
-                _ConnectedDevicesPanel(
-                  clients: _clients,
-                  onGrant: (id) => _server.grantControl(id),
-                  onRevoke: () => _server.revokeControl(),
-                ),
-                const SizedBox(height: 12),
-
-                OutlinedPanel(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const KickerLabel('How Remote Users Connect'),
-                      const SizedBox(height: 18),
-                      const _Step(number: 1, text: 'Open TouchBridge → Client Mode'),
-                      const _Step(number: 2, text: 'Enter your Device ID (same network) or IP'),
-                      const _Step(number: 3, text: 'Enter the password above'),
-                      const _Step(number: 4, text: 'Wait for you to Accept the request here'),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 12),
-
-                OutlinedPanel(
-                  padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
-                  child: Column(
-                    children: [
-                      InkWell(
-                        onTap: () => setState(() => _logExpanded = !_logExpanded),
-                        child: Padding(
-                          padding: const EdgeInsets.symmetric(vertical: 14),
-                          child: Row(
+          ],
+        ),
+        body: SafeArea(
+          child: Stack(
+            children: [
+              ListView(
+                padding: const EdgeInsets.fromLTRB(16, 8, 16, 24),
+                children: [
+                  OutlinedPanel(
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
                             children: [
-                              Icon(Icons.terminal_rounded,
-                                  size: 18, color: scheme.onSurface.withValues(alpha: 0.6)),
-                              const SizedBox(width: 10),
-                              const Expanded(child: KickerLabel('Server Log')),
-                              Icon(
-                                _logExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
-                                color: scheme.onSurface.withValues(alpha: 0.6),
+                              const KickerLabel('Your IP Address'),
+                              const SizedBox(height: 8),
+                              Text(
+                                _ip,
+                                style: const TextStyle(
+                                  fontFamily: 'monospace',
+                                  fontSize: 26,
+                                  fontWeight: FontWeight.bold,
+                                ),
+                                overflow: TextOverflow.ellipsis,
                               ),
                             ],
                           ),
                         ),
-                      ),
-                      if (_logExpanded)
-                        Container(
-                          width: double.infinity,
-                          constraints: const BoxConstraints(maxHeight: 220),
-                          padding: const EdgeInsets.only(bottom: 14),
-                          child: _logLines.isEmpty
-                              ? Text('No activity yet.',
-                              style: TextStyle(color: scheme.onSurface.withValues(alpha: 0.4)))
-                              : ListView.builder(
-                            shrinkWrap: true,
-                            itemCount: _logLines.length,
-                            itemBuilder: (_, i) => Padding(
-                              padding: const EdgeInsets.symmetric(vertical: 2),
-                              child: Text(
-                                _logLines[i],
-                                style: TextStyle(
-                                  fontFamily: 'monospace',
-                                  fontSize: 12,
-                                  color: scheme.onSurface.withValues(alpha: 0.65),
+                        const SizedBox(width: 8),
+                        OutlinedButton.icon(
+                          onPressed: _ip == '—' || _ip == 'Unavailable'
+                              ? null
+                              : () {
+                            Clipboard.setData(ClipboardData(text: _ip));
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(content: Text('IP copied to clipboard')),
+                            );
+                          },
+                          icon: const Icon(Icons.copy_rounded, size: 16),
+                          label: const Text('Copy'),
+                          style: OutlinedButton.styleFrom(
+                            foregroundColor: theme.primary,
+                            side: BorderSide(color: theme.primary.withValues(alpha: 0.5)),
+                            shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  // 2-column info grid — reads cleanly on narrow phones,
+                  // unlike a 3-across Row which crowds/truncates on smaller
+                  // screens.
+                  GridView.count(
+                    crossAxisCount: 2,
+                    shrinkWrap: true,
+                    physics: const NeverScrollableScrollPhysics(),
+                    mainAxisSpacing: 12,
+                    crossAxisSpacing: 12,
+                    childAspectRatio: 2.0,
+                    children: [
+                      _InfoTile(label: 'Hostname', value: _hostname, mono: true),
+                      _InfoTile(label: 'Screen Port', value: '${settings.screenPort}'),
+                      _InfoTile(label: 'Control Port', value: '${settings.controlPort}'),
+                      const _InfoTile(label: 'Pairing Port', value: '9997'),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+
+                  _DeviceIdentityPanel(
+                    deviceId: _deviceId,
+                    password: _password,
+                    showPassword: _showPassword,
+                    onToggleShow: () => setState(() => _showPassword = !_showPassword),
+                    onRegenerate: _regeneratePassword,
+                    newPasswordController: _newPasswordController,
+                    onSetPassword: _setCustomPassword,
+                    message: _passwordMsg,
+                  ),
+                  const SizedBox(height: 12),
+
+                  _InputCapabilityPanel(
+                    accessibilityEnabled: _accessibilityEnabled,
+                    overlayGranted: _overlayGranted,
+                    onOpenAccessibilitySettings: InputInjectionChannel.openAccessibilitySettings,
+                    onRequestOverlay: InputInjectionChannel.requestOverlayPermission,
+                    onRefresh: _refreshInputPermissions,
+                  ),
+                  const SizedBox(height: 12),
+
+                  if (_pending.isNotEmpty) ...[
+                    _PendingRequestsPanel(
+                      pending: _pending,
+                      onAccept: (id) => _server.acceptPairing(id),
+                      onDeny: (id) => _server.denyPairing(id),
+                    ),
+                    const SizedBox(height: 12),
+                  ],
+
+                  _ConnectedDevicesPanel(
+                    clients: _clients,
+                    onGrant: (id) => _server.grantControl(id),
+                    onRevoke: () => _server.revokeControl(),
+                  ),
+                  const SizedBox(height: 12),
+
+                  OutlinedPanel(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const KickerLabel('How Remote Users Connect'),
+                        const SizedBox(height: 18),
+                        const _Step(number: 1, text: 'Open TouchBridge → Client Mode'),
+                        const _Step(number: 2, text: 'Enter your Device ID (same network) or IP'),
+                        const _Step(number: 3, text: 'Enter the password above'),
+                        const _Step(number: 4, text: 'Wait for you to Accept the request here'),
+                      ],
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+
+                  OutlinedPanel(
+                    padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 4),
+                    child: Column(
+                      children: [
+                        InkWell(
+                          onTap: () => setState(() => _logExpanded = !_logExpanded),
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(vertical: 14),
+                            child: Row(
+                              children: [
+                                Icon(Icons.terminal_rounded,
+                                    size: 18, color: scheme.onSurface.withValues(alpha: 0.6)),
+                                const SizedBox(width: 10),
+                                const Expanded(child: KickerLabel('Server Log')),
+                                Icon(
+                                  _logExpanded ? Icons.keyboard_arrow_up : Icons.keyboard_arrow_down,
+                                  color: scheme.onSurface.withValues(alpha: 0.6),
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                        if (_logExpanded)
+                          Container(
+                            width: double.infinity,
+                            constraints: const BoxConstraints(maxHeight: 220),
+                            padding: const EdgeInsets.only(bottom: 14),
+                            child: _logLines.isEmpty
+                                ? Text('No activity yet.',
+                                style: TextStyle(color: scheme.onSurface.withValues(alpha: 0.4)))
+                                : ListView.builder(
+                              shrinkWrap: true,
+                              itemCount: _logLines.length,
+                              itemBuilder: (_, i) => Padding(
+                                padding: const EdgeInsets.symmetric(vertical: 2),
+                                child: Text(
+                                  _logLines[i],
+                                  style: TextStyle(
+                                    fontFamily: 'monospace',
+                                    fontSize: 12,
+                                    color: scheme.onSurface.withValues(alpha: 0.65),
+                                  ),
                                 ),
                               ),
                             ),
                           ),
-                        ),
-                    ],
-                  ),
-                ),
-                const SizedBox(height: 24),
-
-                SizedBox(
-                  width: double.infinity,
-                  child: OutlinedButton.icon(
-                    onPressed: _starting ? null : () => _toggleServer(settings),
-                    icon: _starting
-                        ? const SizedBox(
-                        width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
-                        : Icon(_running ? Icons.stop_rounded : Icons.play_arrow_rounded),
-                    label: Text(_starting ? 'Starting…' : (_running ? 'Stop Server' : 'Start Server')),
-                    style: OutlinedButton.styleFrom(
-                      foregroundColor: theme.primary,
-                      side: BorderSide(color: theme.primary.withValues(alpha: 0.6)),
-                      padding: const EdgeInsets.symmetric(vertical: 18),
-                      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
-                      textStyle: const TextStyle(
-                          fontFamily: 'monospace', fontSize: 16, fontWeight: FontWeight.w600),
+                      ],
                     ),
                   ),
-                ),
-              ],
-            ),
+                  const SizedBox(height: 24),
 
-            // Chat slides up from the bottom as a sheet rather than a
-            // fixed sidebar (there's no room for a sidebar on a phone).
-            if (_chatOpen)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: _ChatSheet(
-                  messages: _chatMessages,
-                  enabled: _chatEnabled,
-                  controller: _chatController,
-                  onSend: _sendChat,
-                  onToggleEnabled: (v) => _server.setChatEnabled(v),
-                  onClose: () => setState(() => _chatOpen = false),
-                ),
+                  SizedBox(
+                    width: double.infinity,
+                    child: OutlinedButton.icon(
+                      onPressed: _starting ? null : () => _toggleServer(settings),
+                      icon: _starting
+                          ? const SizedBox(
+                          width: 16, height: 16, child: CircularProgressIndicator(strokeWidth: 2))
+                          : Icon(_running ? Icons.stop_rounded : Icons.play_arrow_rounded),
+                      label: Text(_starting ? 'Starting…' : (_running ? 'Stop Server' : 'Start Server')),
+                      style: OutlinedButton.styleFrom(
+                        foregroundColor: theme.primary,
+                        side: BorderSide(color: theme.primary.withValues(alpha: 0.6)),
+                        padding: const EdgeInsets.symmetric(vertical: 18),
+                        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(14)),
+                        textStyle: const TextStyle(
+                            fontFamily: 'monospace', fontSize: 16, fontWeight: FontWeight.w600),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-          ],
+
+              // Chat slides up from the bottom as a sheet rather than a
+              // fixed sidebar (there's no room for a sidebar on a phone).
+              if (_chatOpen)
+                Positioned(
+                  left: 0,
+                  right: 0,
+                  bottom: 0,
+                  child: _ChatSheet(
+                    messages: _chatMessages,
+                    enabled: _chatEnabled,
+                    controller: _chatController,
+                    onSend: _sendChat,
+                    onToggleEnabled: (v) => _server.setChatEnabled(v),
+                    onClose: () => setState(() => _chatOpen = false),
+                  ),
+                ),
+            ],
+          ),
         ),
       ),
     );

@@ -48,7 +48,7 @@ class AudioPlayerNative {
         if (p[0] != 0x54.toByte() || p[1] != 0x42.toByte() || p[2] != 0x41.toByte() || p[3] != 0x31.toByte()) return
         val ch = (p[4].toInt() and 0xFF).coerceIn(1, 2)
         val r = ((p[5].toInt() and 0xFF) shl 24) or ((p[6].toInt() and 0xFF) shl 16) or
-            ((p[7].toInt() and 0xFF) shl 8) or (p[8].toInt() and 0xFF)
+                ((p[7].toInt() and 0xFF) shl 8) or (p[8].toInt() and 0xFF)
         if (r < 8000 || r > 96000) return
         if (track == null || r != rate || ch != channels) {
             if (!createTrack(r, ch)) return

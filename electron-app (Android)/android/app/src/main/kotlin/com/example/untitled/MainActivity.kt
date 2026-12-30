@@ -12,6 +12,7 @@ import android.content.ComponentName
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.media.projection.MediaProjectionConfig
 import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
@@ -64,8 +65,15 @@ class MainActivity : FlutterActivity() {
                         pendingPermissionResult = result
                         val manager =
                             getSystemService(MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
+                        // Android 14+ can otherwise share just ONE app, which
+                        // stops showing as soon as you leave TouchBridge.
+                        val captureIntent = if (Build.VERSION.SDK_INT >= 34) {
+                            manager.createScreenCaptureIntent(MediaProjectionConfig.createConfigForDefaultDisplay())
+                        } else {
+                            manager.createScreenCaptureIntent()
+                        }
                         startActivityForResult(
-                            manager.createScreenCaptureIntent(),
+                            captureIntent,
                             REQUEST_CODE_SCREEN_CAPTURE
                         )
                     }
@@ -76,7 +84,7 @@ class MainActivity : FlutterActivity() {
                             ScreenCaptureService.requestedCodec = codec
                             val audio = call.argument<String>("audio") ?: ScreenCaptureService.AUDIO_OFF
                             val audioOk = audio == ScreenCaptureService.AUDIO_OFF ||
-                                checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                                    checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
                             ScreenCaptureService.audioSource = if (audioOk) audio else ScreenCaptureService.AUDIO_OFF
                             val intent = Intent(this, ScreenCaptureService::class.java)
                             intent.action = ScreenCaptureService.ACTION_START

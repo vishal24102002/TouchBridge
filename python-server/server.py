@@ -726,6 +726,9 @@ def handle_command(cmd: str):
     """Handle a control command using the capability-tier backend."""
     backend = get_input_backend()
     
+    if cmd.startswith(("mouse_move_abs:", "scroll:")):
+        return
+    
     if cmd.startswith("mouse_move:"):
         dx_str, dy_str = cmd.split(":", 1)[1].split(",")
         backend.move_mouse(int(dx_str), int(dy_str))
@@ -834,7 +837,10 @@ def handle_control_client(conn: socket.socket, addr):
             conn.sendall(f"NOCAP:{description}\n".encode())
         else:
             display = backend.display_server or "unknown"
-            conn.sendall(f"INFO:{cid}:{tier.value}:{display}:{description}\n".encode())
+            platform = "android" if display == "android" else "desktop"
+            conn.sendall(
+                f"INFO:{cid}:{tier.value}:{display}:{platform}:{description}\n".encode()
+            )
             conn.sendall(
                 b"STATUS:GRANTED\n" if control_session.is_controller(cid) else b"STATUS:VIEW_ONLY\n"
             )
