@@ -9,6 +9,7 @@ import android.accessibilityservice.AccessibilityServiceInfo
 import android.accessibilityservice.GestureDescription
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ActivityInfo
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -28,6 +29,7 @@ import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
+import android.view.inputmethod.EditorInfo
 
 /// Executes the same wire-protocol commands ClientPage.js/network_service.dart
 /// send everywhere else (mouse_move_abs:fx,fy, mouse_click, key:text,
@@ -96,10 +98,15 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
         val info = serviceInfo ?: AccessibilityServiceInfo()
         info.eventTypes = AccessibilityEvent.TYPES_ALL_MASK
         info.feedbackType = AccessibilityServiceInfo.FEEDBACK_GENERIC
-        info.flags = AccessibilityServiceInfo.DEFAULT
+        info.flags = AccessibilityServiceInfo.DEFAULT or
+                AccessibilityServiceInfo.FLAG_RETRIEVE_INTERACTIVE_WINDOWS
+        // Android 13+: lets us type into the focused field like a keyboard does.
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            info.flags = info.flags or AccessibilityServiceInfo.FLAG_INPUT_METHOD_EDITOR
+        }
         serviceInfo = info
 
-        Log.i(TAG, "TouchBridge accessibility service connected")
+        Log.i(TAG, "TouchBridge accessibility service connected (input v2)")
     }
 
     override fun onAccessibilityEvent(event: AccessibilityEvent?) {
@@ -113,11 +120,20 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         instance = null
         removeOverlay()
+        /// Removes the on-screen cursor. The next mouse move draws it again.
+        fun hideCursor() {
+            mainHandler.post { removeOverlay() }
+        }
+        removeRotationLock()
         return super.onUnbind(intent)
     }
 
     // ── Entry point, called from MainActivity's MethodChannel handler ──────
     fun handleCommand(cmd: String) {
+        // Typed text and pointer movement are deliberately left out of the log.
+        if (!cmd.startsWith("kb:") && !cmd.startsWith("key:") && !cmd.startsWith("mouse_move")) {
+            Log.i(TAG, "Command: $cmd")
+        }
         try {
             when {
                 cmd == "mouse_click" -> dispatchTap(cursorX, cursorY)
@@ -135,6 +151,15 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
                 cmd == "custom:open_folder" -> openFolder()
                 cmd == "media_play_pause" -> mediaKey(KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE)
                 cmd == "volume_up" -> volumeUp()
+                cmd == "volume_down" -> volumeDown()
+                cmd == "nav_back" -> performGlobalAction(GLOBAL_ACTION_BACK)
+                cmd == "nav_home" -> performGlobalAction(GLOBAL_ACTION_HOME)
+                cmd == "nav_overview" -> performGlobalAction(GLOBAL_ACTION_RECENTS)
+                // The power menu, not an instant lock: locking ends screen
+                // sharing on Android 15+.
+                cmd == "power_menu" -> performGlobalAction(GLOBAL_ACTION_POWER_DIALOG)
+                cmd == "rotate_left" -> rotate(-1)
+                cmd == "rotate_right" -> rotate(1)
                 cmd == "volume_mute" -> volumeMute()
                 else -> Log.i(TAG, "Unhandled command: $cmd")
             }
@@ -190,7 +215,7 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
             if (x1 != x2 || y1 != y2) lineTo(x2, y2)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, p[4].toLong().coerceIn(50L, 3000L))
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        perform(stroke)
         cursorX = x2
         cursorY = y2
         updateOverlayPosition()
@@ -203,6 +228,21 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
         val mods = payload.substring(0, sep).split(",")
         val key = payload.substring(sep + 1)
         if (mods.any { it == "ctrl" || it == "alt" || it == "meta" }) return // no Android equivalent
+        val code = when (key) {
+            "delete" -> KeyEvent.KEYCODE_FORWARD_DEL
+            "tab" -> KeyEvent.KEYCODE_TAB
+            "up" -> KeyEvent.KEYCODE_DPAD_UP
+            "down" -> KeyEvent.KEYCODE_DPAD_DOWN
+            "left" -> KeyEvent.KEYCODE_DPAD_LEFT
+            "right" -> KeyEvent.KEYCODE_DPAD_RIGHT
+            "home" -> KeyEvent.KEYCODE_MOVE_HOME
+            "end" -> KeyEvent.KEYCODE_MOVE_END
+            else -> null
+        }
+        if (code != null) {
+            sendKey(code)
+            return
+        }
         when {
             key == "space" -> typeText(" ")
             key == "backspace" -> backspace()
@@ -212,7 +252,33 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
         }
     }
 
+    /// The keyboard connection of the focused field, if a field is active.
+    private fun liveInput() = inputMethod?.takeIf { it.currentInputStarted }?.currentInputConnection
+
+    private fun sendKey(code: Int) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        val ic = liveInput() ?: return
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_DOWN, code))
+        ic.sendKeyEvent(KeyEvent(KeyEvent.ACTION_UP, code))
+    }
+
     private fun pressEnter() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val method = inputMethod
+            val ic = liveInput()
+            if (method != null && ic != null) {
+                val options = method.currentInputEditorInfo?.imeOptions ?: 0
+                val action = options and EditorInfo.IME_MASK_ACTION
+                val multiLine = options and EditorInfo.IME_FLAG_NO_ENTER_ACTION != 0
+                if (!multiLine && action != EditorInfo.IME_ACTION_NONE &&
+                    action != EditorInfo.IME_ACTION_UNSPECIFIED) {
+                    ic.performEditorAction(action)
+                } else {
+                    sendKey(KeyEvent.KEYCODE_ENTER)
+                }
+                return
+            }
+        }
         val node = findFocusedEditable() ?: return
         if (node.isMultiLine) {
             typeText("\n")
@@ -293,7 +359,22 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
             lineTo(endX, endY)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 180L)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        perform(stroke)
+    }
+
+    private fun perform(stroke: GestureDescription.StrokeDescription) {
+        val callback = object : GestureResultCallback() {
+            override fun onCompleted(gestureDescription: GestureDescription?) {
+                Log.i(TAG, "Gesture completed at cursor $cursorX,$cursorY")
+            }
+
+            override fun onCancelled(gestureDescription: GestureDescription?) {
+                Log.w(TAG, "Gesture cancelled by Android")
+            }
+        }
+        val accepted = dispatchGesture(
+            GestureDescription.Builder().addStroke(stroke).build(), callback, null)
+        if (!accepted) Log.w(TAG, "Gesture rejected: turn the Accessibility Service off and on")
     }
 
     // ── Gestures ─────────────────────────────────────────────────────────
@@ -301,7 +382,7 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
         if (x <= 0f && y <= 0f && screenWidth == 0) ensureScreenSize()
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, holdMs)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        perform(stroke)
     }
 
     private fun dispatchLongPress(x: Float, y: Float) {
@@ -309,7 +390,7 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
         // without feeling like a stuck touch.
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 600L)
-        dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        perform(stroke)
     }
 
     private fun dispatchDoubleTap(x: Float, y: Float) {
@@ -319,6 +400,13 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
 
     // ── Text input ───────────────────────────────────────────────────────
     private fun findFocusedEditable(): AccessibilityNodeInfo? {
+        rootInActiveWindow?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            ?.let { if (it.isEditable) return it }
+        // The active window can be the on-screen keyboard: look in the others.
+        for (window in windows) {
+            val node = window.root?.findFocus(AccessibilityNodeInfo.FOCUS_INPUT)
+            if (node != null && node.isEditable) return node
+        }
         val root = rootInActiveWindow ?: return null
         return findFocusRecursive(root)
     }
@@ -342,6 +430,13 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
     }
 
     private fun typeText(text: String) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val ic = liveInput()
+            if (ic != null) {
+                ic.commitText(text, 1, null)
+                return
+            }
+        }
         val node = findFocusedEditable()
         if (node == null) {
             Log.w(TAG, "No focused editable field — can't type '$text'")
@@ -353,6 +448,11 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
     }
 
     private fun backspace() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            liveInput() != null) {
+            sendKey(KeyEvent.KEYCODE_DEL) // also removes a selection
+            return
+        }
         val node = findFocusedEditable() ?: return
         val current = currentText(node)
         if (current.isNotEmpty()) setNodeText(node, current.dropLast(1))
@@ -423,9 +523,55 @@ class TouchBridgeAccessibilityService : AccessibilityService() {
         am.dispatchMediaKeyEvent(KeyEvent(KeyEvent.ACTION_UP, keyCode))
     }
 
-    private fun volumeUp() {
+    // adjustVolume changes whatever the phone's own volume keys would change
+    // right now (media, ring or call).
+    private fun volumeUp() = changeVolume(AudioManager.ADJUST_RAISE)
+
+    private fun volumeDown() = changeVolume(AudioManager.ADJUST_LOWER)
+
+    private fun changeVolume(direction: Int) {
         val am = getSystemService(Context.AUDIO_SERVICE) as AudioManager
-        am.adjustStreamVolume(AudioManager.STREAM_MUSIC, AudioManager.ADJUST_RAISE, AudioManager.FLAG_SHOW_UI)
+        am.adjustVolume(direction, AudioManager.FLAG_SHOW_UI)
+        Log.i(TAG, "Media volume now ${am.getStreamVolume(AudioManager.STREAM_MUSIC)}")
+    }
+
+    // ── Rotation ─────────────────────────────────────────────────────────
+    // An invisible overlay that asks for an orientation turns the whole screen.
+    // Some apps and large-screen devices ignore it. Back at portrait the
+    // overlay is removed, so normal auto-rotate works again.
+    private var rotationView: View? = null
+    private var rotationStep = 0
+
+    private fun rotate(direction: Int) {
+        val orientations = intArrayOf(
+            ActivityInfo.SCREEN_ORIENTATION_PORTRAIT,
+            ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE,
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_PORTRAIT,
+            ActivityInfo.SCREEN_ORIENTATION_REVERSE_LANDSCAPE
+        )
+        rotationStep = Math.floorMod(rotationStep + direction, orientations.size)
+        removeRotationLock()
+        if (rotationStep == 0) return
+        val params = WindowManager.LayoutParams(
+            0, 0,
+            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        )
+        params.screenOrientation = orientations[rotationStep]
+        val view = View(this)
+        (getSystemService(Context.WINDOW_SERVICE) as WindowManager).addView(view, params)
+        rotationView = view
+    }
+
+    private fun removeRotationLock() {
+        val view = rotationView ?: return
+        try {
+            (getSystemService(Context.WINDOW_SERVICE) as WindowManager).removeView(view)
+        } catch (_: Exception) {
+        }
+        rotationView = null
     }
 
     private fun volumeMute() {

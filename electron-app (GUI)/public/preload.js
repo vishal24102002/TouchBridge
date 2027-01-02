@@ -96,6 +96,9 @@ contextBridge.exposeInMainWorld('api', {
   // directly (no separate send API on the client side); the host side
   // sends through its own admin-backed call since it isn't a control
   // client. Both sides receive incoming messages the same way.
+  onHostStats:  (cb) => ipcRenderer.on('host-stats', (_, s) => cb(s)),
+  onFileSaved:  (cb) => ipcRenderer.on('file-saved', (_, ok) => cb(ok)),
+  offHostInfo:  ()   => { ipcRenderer.removeAllListeners('host-stats'); ipcRenderer.removeAllListeners('file-saved'); },
   sendHostChatMessage: (text)    => ipcRenderer.invoke('send-host-chat', text),
   getChatDefault:       ()       => ipcRenderer.invoke('get-chat-default'),
   setChatEnabled:      (enabled) => ipcRenderer.invoke('set-chat-enabled', enabled),

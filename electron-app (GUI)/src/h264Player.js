@@ -102,7 +102,7 @@ export class H264Player {
         output: (frame) => this._onOutput(frame),
         error: (e) => this._fail(e),
       });
-      this.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'no-preference' });
+      this.decoder.configure({ codec, optimizeForLatency: true, hardwareAcceleration: 'prefer-software' });
       this.codec = codec;
       this.onStatus(null);
       return true;

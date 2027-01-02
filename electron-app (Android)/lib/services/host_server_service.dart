@@ -4,8 +4,11 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:shared_preferences/shared_preferences.dart';
+
 import 'discovery_service.dart';
 import 'input_injection_channel.dart';
+import 'relay_agent.dart';
 import 'security_service.dart';
 
 /// -----------------------------------------------------------------------
@@ -36,6 +39,7 @@ class HostServerService {
   final ControlSession controlSession = ControlSession();
   final ChatState chatState = ChatState();
   final DiscoveryResponder _discovery = DiscoveryResponder();
+  final RelayAgent _relayAgent = RelayAgent();
 
   SecureServerSocket? _pairServer;
   SecureServerSocket? _screenServer;
@@ -156,6 +160,20 @@ class HostServerService {
     await _discovery.start(identity.deviceId, 'Android Device');
     _log('Discovery responder listening (device id ${identity.deviceId})');
 
+    final prefs = await SharedPreferences.getInstance();
+    final relayAddress = (prefs.getString('relay_address') ?? '').trim();
+    if (relayAddress.isNotEmpty) {
+      try {
+        await _relayAgent.start(
+          deviceId: identity.deviceId,
+          relayAddress: relayAddress,
+        );
+        _log('Relay registration started');
+      } catch (e) {
+        _log('[ERR] Could not start relay registration: $e');
+      }
+    }
+
     _audioSub = audioFrames?.listen(_screenHub.publishAudio, onError: (_) {});
 
     if (videoFrames != null) {
@@ -258,25 +276,37 @@ class HostServerService {
     var streaming = false;
     try {
       client.setOption(SocketOption.tcpNoDelay, true);
-      final buf = BytesBuilder(copy: false);
-      final gotLine = Completer<void>();
-      late StreamSubscription sub;
-      sub = client.listen(
+      // The first line is the request. Later "ack:<bytes>" lines report how
+      // much the viewer has received, so the subscription stays open.
+      final gotLine = Completer<String>();
+      final acks = StreamController<int>();
+      var pending = '';
+      client.listen(
             (data) {
-          buf.add(data);
-          if (!gotLine.isCompleted) gotLine.complete();
+          pending += utf8.decode(data, allowMalformed: true);
+          var newline = pending.indexOf('\n');
+          while (newline >= 0) {
+            final line = pending.substring(0, newline).trim();
+            pending = pending.substring(newline + 1);
+            if (!gotLine.isCompleted) {
+              gotLine.complete(line);
+            } else if (line.startsWith('ack:')) {
+              final count = int.tryParse(line.substring(4));
+              if (count != null) acks.add(count);
+            }
+            newline = pending.indexOf('\n');
+          }
         },
         onDone: () {
-          if (!gotLine.isCompleted) gotLine.complete();
+          if (!gotLine.isCompleted) gotLine.complete(pending);
         },
         onError: (_) {
-          if (!gotLine.isCompleted) gotLine.complete();
+          if (!gotLine.isCompleted) gotLine.complete('');
         },
       );
-      await gotLine.future.timeout(const Duration(seconds: 5), onTimeout: () {});
-      await sub.cancel();
-
-      final request = utf8.decode(buf.toBytes(), allowMalformed: true).trim();
+      final request = (await gotLine.future
+          .timeout(const Duration(seconds: 5), onTimeout: () => pending))
+          .trim();
       final sep = request.indexOf(':');
       final mode = sep < 0 ? '' : request.substring(0, sep);
       final token = sep < 0 ? '' : request.substring(sep + 1);
@@ -293,7 +323,7 @@ class HostServerService {
 
       streaming = true;
       _log('Viewer streaming: $addr');
-      await _screenHub.serve(client, () => pairingManager.validate(token));
+      await _screenHub.serve(client, () => pairingManager.validate(token), acks.stream);
       _log('Viewer stream ended: $addr');
     } catch (e) {
       _log('[ERR] screen client $addr: $e');
@@ -406,11 +436,42 @@ class HostServerService {
       return;
     }
 
+    if (cmd.startsWith('stats:')) {
+      _sendStats(client, cmd.substring('stats:'.length));
+      return;
+    }
+
     if (!controlSession.isController(cid)) {
       _log('[BLOCKED] $addr (id=$cid) sent "$cmd" without control grant');
       return;
     }
+    if (cmd.startsWith('file:')) {
+      _saveFile(client, cmd);
+      return;
+    }
     _handleCommand(cmd);
+  }
+
+  Future<void> _sendStats(SecureSocket client, String stamp) async {
+    final stats = await InputInjectionChannel.deviceStats();
+    try {
+      client.add(utf8.encode('STATS:$stamp:${stats?.join(':') ?? ''}\n'));
+    } catch (_) {}
+  }
+
+  /// file:<name_b64>:<data_b64> from the viewer (needs the control grant).
+  Future<void> _saveFile(SecureSocket client, String cmd) async {
+    var saved = false;
+    var name = 'file';
+    try {
+      final parts = cmd.split(':');
+      name = utf8.decode(base64.decode(parts[1])).split(RegExp(r'[/\\]')).last;
+      saved = await InputInjectionChannel.saveDownload(name, base64.decode(parts[2]));
+    } catch (_) {}
+    _log(saved ? 'Saved $name to Downloads/TouchBridge' : '[ERR] Could not save $name');
+    try {
+      client.add(utf8.encode('FILE_SAVED:${saved ? 'ok' : 'error'}\n'));
+    } catch (_) {}
   }
 
   /// Forwards the command to the native AccessibilityService for actual
@@ -474,6 +535,7 @@ class HostServerService {
   }
 
   Future<void> stop() async {
+    await _relayAgent.stop();
     _broadcastTimer?.cancel();
     _broadcastTimer = null;
     await _videoSub?.cancel();
@@ -564,8 +626,10 @@ class _ScreenHub {
   }
 
   /// Streams to [socket] until it closes, errors, or the token stops being valid.
-  Future<void> serve(SecureSocket socket, bool Function() tokenValid) async {
+  Future<void> serve(
+      SecureSocket socket, bool Function() tokenValid, Stream<int> acks) async {
     final viewer = _Viewer(socket, this);
+    final ackSub = acks.listen(viewer.onAck);
     // Start from the latest keyframe (H.264) or the newest image.
     if (_gop.isNotEmpty) {
       viewer.queue.addAll(_gop);
@@ -587,6 +651,7 @@ class _ScreenHub {
     } finally {
       keepalive.cancel();
       check.cancel();
+      ackSub.cancel();
       _viewers.remove(viewer);
     }
   }
@@ -611,7 +676,31 @@ class _Viewer {
   bool _waitKey = false; // dropped some delta frames; hold until the next keyframe
   DateTime _lastSent = DateTime.now();
 
+  // Flow control, switched on by the viewer's first ack (older viewers never
+  // send one and are served as before).
+  static const _window = 256 * 1024; // most bytes allowed in flight
+  static const _ackedBacklog = 48; // about two seconds of video at 24 fps
+  int _sent = 0;
+  int _acked = 0;
+  bool _usesAcks = false;
+  DateTime _lastKeyRequest = DateTime.fromMillisecondsSinceEpoch(0);
+  Completer<void>? _ackWait;
+
   _Viewer(this.socket, this.hub);
+
+  void onAck(int count) {
+    _usesAcks = true;
+    if (count > _acked) _acked = count;
+    _wake();
+  }
+
+  void _wake() {
+    final wait = _ackWait;
+    _ackWait = null;
+    wait?.complete();
+  }
+
+  int get _maxQueued => _usesAcks ? _ackedBacklog : _ScreenHub._maxBacklog;
 
   Future<void> get closed => _closed.future;
 
@@ -633,17 +722,22 @@ class _Viewer {
       _waitKey = false;
     } else if (_isH264Key(frame)) {
       // A keyframe makes everything queued before it irrelevant if we're behind.
-      if (_waitKey || queue.length > _ScreenHub._maxBacklog) queue.clear();
+      if (_waitKey || queue.length > _maxQueued) queue.clear();
       _waitKey = false;
       queue.add(frame);
     } else {
       if (_waitKey) return;
       queue.add(frame);
-      if (queue.length > _ScreenHub._maxBacklog) {
+      if (queue.length > _maxQueued) {
         // Too far behind: drop the rest of this GOP and resync at the next keyframe.
         queue.clear();
         _waitKey = true;
-        hub.onNeedKeyframe?.call();
+        // Keyframes are large, so asking too often makes congestion worse.
+        final now = DateTime.now();
+        if (now.difference(_lastKeyRequest) >= const Duration(seconds: 2)) {
+          _lastKeyRequest = now;
+          hub.onNeedKeyframe?.call();
+        }
       }
     }
     pump();
@@ -654,11 +748,19 @@ class _Viewer {
     _pumping = true;
     try {
       while ((queue.isNotEmpty || audioQueue.isNotEmpty) && !_closed.isCompleted) {
+        // Wait while too much is still on its way to the viewer. Frames keep
+        // queuing meanwhile, and offer() drops the stale ones.
+        while (_usesAcks && _sent - _acked >= _window && !_closed.isCompleted) {
+          final wait = _ackWait = Completer<void>();
+          await wait.future.timeout(const Duration(seconds: 15));
+        }
+        if (_closed.isCompleted || (queue.isEmpty && audioQueue.isEmpty)) break;
         // Audio first: it is small and time-critical.
         final frame = audioQueue.isNotEmpty ? audioQueue.removeFirst() : queue.removeFirst();
         final header = Uint8List(4)..buffer.asByteData().setUint32(0, frame.length);
         socket.add(header);
         socket.add(frame);
+        _sent += 4 + frame.length;
         // flush() waits until the bytes are really written, which is what
         // gives a slow viewer backpressure (queue grows -> frames dropped).
         await socket.flush().timeout(_ScreenHub._sendTimeout);
@@ -676,6 +778,7 @@ class _Viewer {
     if (DateTime.now().difference(_lastSent) < _ScreenHub._keepalive) return;
     try {
       socket.add(Uint8List(4)); // zero-length frame
+      _sent += 4;
       _lastSent = DateTime.now();
     } catch (_) {
       close();
@@ -685,6 +788,7 @@ class _Viewer {
   void close() {
     if (_closed.isCompleted) return;
     _closed.complete();
+    _wake();
     try {
       socket.destroy();
     } catch (_) {}

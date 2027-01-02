@@ -103,7 +103,7 @@ class HomeScreen extends StatelessWidget {
                 tag: 'HOST',
                 tagColor: theme.primary,
                 description:
-                    'Share your screen. Let others view and control this device remotely.',
+                'Share your screen. Let others view and control this device remotely.',
                 accent: theme.primary,
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const ServerScreen()),
@@ -116,17 +116,174 @@ class HomeScreen extends StatelessWidget {
                 tag: 'CONNECT',
                 tagColor: theme.accent,
                 description:
-                    'View and control a remote device. Connect using its IP address.',
+                'View and control a remote device. Connect using its IP address.',
                 accent: theme.accent,
                 onTap: () => Navigator.of(context).push(
                   MaterialPageRoute(builder: (_) => const ClientScreen()),
                 ),
               ),
+              const _RecentConnectionsSection(),
             ],
           ),
         ),
       ),
     );
+  }
+}
+
+class _RecentConnectionsSection extends StatefulWidget {
+  const _RecentConnectionsSection();
+
+  @override
+  State<_RecentConnectionsSection> createState() => _RecentConnectionsSectionState();
+}
+
+class _RecentConnectionsSectionState extends State<_RecentConnectionsSection> {
+  bool _editing = false;
+
+  @override
+  Widget build(BuildContext context) {
+    final settings = context.watch<SettingsService>();
+    final connections = settings.recentConnections;
+    if (connections.isEmpty) return const SizedBox.shrink();
+
+    return Padding(
+      padding: const EdgeInsets.only(top: 18),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              const Icon(Icons.history_rounded, size: 16, color: Color(0xFF9CA3AF)),
+              const SizedBox(width: 7),
+              const Expanded(
+                child: Text('Recent Connections', style: TextStyle(
+                    color: Colors.white, fontSize: 14, fontWeight: FontWeight.bold)),
+              ),
+              if (_editing)
+                TextButton(
+                  onPressed: () async {
+                    await settings.clearRecentConnections();
+                    if (mounted) setState(() => _editing = false);
+                  },
+                  style: TextButton.styleFrom(foregroundColor: const Color(0xFF10B981),
+                      padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: Size.zero),
+                  child: const Text('Clear All', style: TextStyle(fontSize: 12)),
+                ),
+              TextButton(
+                onPressed: () => setState(() => _editing = !_editing),
+                style: TextButton.styleFrom(foregroundColor: const Color(0xFF10B981),
+                    padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: Size.zero),
+                child: Text(_editing ? 'Done' : 'Edit', style: const TextStyle(fontSize: 13)),
+              ),
+            ],
+          ),
+          const SizedBox(height: 8),
+          SizedBox(
+            height: 72,
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              clipBehavior: Clip.none,
+              itemCount: connections.length,
+              separatorBuilder: (_, __) => const SizedBox(width: 8),
+              itemBuilder: (context, index) {
+                final connection = connections[index];
+                return _RecentConnectionCard(
+                  connection: connection,
+                  editing: _editing,
+                  onRemove: () async {
+                    await settings.removeRecentConnection(connection.ipAddress);
+                    if (mounted && settings.recentConnections.isEmpty) {
+                      setState(() => _editing = false);
+                    }
+                  },
+                  onTap: _editing ? null : () => Navigator.of(context).push(
+                    MaterialPageRoute(builder: (_) => ClientScreen(
+                      initialHost: connection.ipAddress,
+                      initialScreenPort: connection.screenPort,
+                      initialControlPort: connection.controlPort,
+                    )),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _RecentConnectionCard extends StatelessWidget {
+  final RecentConnection connection;
+  final bool editing;
+  final VoidCallback onRemove;
+  final VoidCallback? onTap;
+
+  const _RecentConnectionCard({
+    required this.connection,
+    required this.editing,
+    required this.onRemove,
+    required this.onTap,
+  });
+
+  IconData get _platformIcon => switch (connection.platform.toLowerCase()) {
+    'linux' => Icons.desktop_windows,
+    'windows' => Icons.laptop_windows,
+    'macos' || 'darwin' => Icons.laptop_mac,
+    'android' => Icons.phone_android,
+    _ => Icons.desktop_windows_outlined,
+  };
+
+  @override
+  Widget build(BuildContext context) {
+    return SizedBox(
+      width: 165,
+      child: InkWell(
+        onTap: onTap,
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+          decoration: BoxDecoration(
+            color: const Color(0xFF0D1612),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: const Color(0xFF1F2937)),
+          ),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Row(children: [
+                Icon(_platformIcon, size: 16, color: const Color(0xFF10B981)),
+                const SizedBox(width: 6),
+                Expanded(child: Text(connection.deviceName, maxLines: 1,
+                    overflow: TextOverflow.ellipsis, style: const TextStyle(
+                        color: Colors.white, fontSize: 13, fontWeight: FontWeight.w600))),
+                if (editing)
+                  InkWell(
+                    onTap: onRemove,
+                    borderRadius: BorderRadius.circular(10),
+                    child: const Padding(padding: EdgeInsets.all(2),
+                        child: Icon(Icons.close_rounded, size: 16, color: Color(0xFF10B981))),
+                  ),
+              ]),
+              const SizedBox(height: 5),
+              Text('${connection.ipAddress} • ${_relativeTime(connection.lastUsed)}',
+                  maxLines: 1, overflow: TextOverflow.ellipsis,
+                  style: const TextStyle(color: Color(0xFF9CA3AF), fontSize: 11)),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  String _relativeTime(DateTime lastUsed) {
+    final elapsed = DateTime.now().difference(lastUsed);
+    if (elapsed.isNegative || elapsed.inMinutes < 1) return 'just now';
+    if (elapsed.inHours < 1) return '${elapsed.inMinutes}m ago';
+    if (elapsed.inDays < 1) return '${elapsed.inHours}h ago';
+    return '${elapsed.inDays}d ago';
   }
 }
 

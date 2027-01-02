@@ -8,6 +8,12 @@
 package com.example.untitled
 
 import android.app.Activity
+import android.app.ActivityManager
+import android.content.ContentValues
+import android.content.Context
+import android.os.BatteryManager
+import android.os.Environment
+import android.provider.MediaStore
 import android.content.ComponentName
 import android.Manifest
 import android.content.Intent
@@ -261,6 +267,21 @@ class MainActivity : FlutterActivity() {
                         }
                         result.success(null)
                     }
+                    "deviceStats" -> {
+                        val battery = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+                        val memory = ActivityManager.MemoryInfo()
+                        (getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager).getMemoryInfo(memory)
+                        result.success(listOf(
+                            battery.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY),
+                            ((memory.totalMem - memory.availMem) / 1048576L).toInt(),
+                            (memory.totalMem / 1048576L).toInt()
+                        ))
+                    }
+                    "saveDownload" -> {
+                        val name = call.argument<String>("name") ?: "file"
+                        val bytes = call.argument<ByteArray>("bytes")
+                        result.success(bytes != null && saveToDownloads(name, bytes))
+                    }
                     "sendCommand" -> {
                         val cmd = call.argument<String>("cmd") ?: ""
                         TouchBridgeAccessibilityService.instance?.handleCommand(cmd)
@@ -269,6 +290,22 @@ class MainActivity : FlutterActivity() {
                     else -> result.notImplemented()
                 }
             }
+    }
+
+    /// Saves a file sent by the viewer to Downloads/TouchBridge (Android 10+).
+    private fun saveToDownloads(name: String, bytes: ByteArray): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) return false
+        return try {
+            val values = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, name)
+                put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TouchBridge")
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)!!
+            contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+            true
+        } catch (e: Exception) {
+            false
+        }
     }
 
     /// Standard way to check whether a specific accessibility service is

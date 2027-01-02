@@ -15,7 +15,16 @@ import '../widgets/common.dart';
 enum _ConnectBy { ip, id }
 
 class ClientScreen extends StatefulWidget {
-  const ClientScreen({super.key});
+  final String? initialHost;
+  final int? initialScreenPort;
+  final int? initialControlPort;
+
+  const ClientScreen({
+    super.key,
+    this.initialHost,
+    this.initialScreenPort,
+    this.initialControlPort,
+  });
 
   @override
   State<ClientScreen> createState() => _ClientScreenState();
@@ -63,7 +72,7 @@ class _ClientScreenState extends State<ClientScreen> with WidgetsBindingObserver
       if (mounted) _relayController.text = prefs.getString('relay_address') ?? '';
     });
     final settings = context.read<SettingsService>();
-    _hostController = TextEditingController(text: settings.defaultHost);
+    _hostController = TextEditingController(text: widget.initialHost ?? settings.defaultHost);
     _idController = TextEditingController();
     _passwordController = TextEditingController();
     _labelController = TextEditingController(
@@ -116,15 +125,26 @@ class _ClientScreenState extends State<ClientScreen> with WidgetsBindingObserver
 
     setState(() => _pairing = true);
     try {
+      final screenPort = widget.initialScreenPort ?? settings.screenPort;
+      final controlPort = widget.initialControlPort ?? settings.controlPort;
       await _session.connect(
         host,
-        settings.screenPort,
-        settings.controlPort,
+        screenPort,
+        controlPort,
         settings.pairPort,
         password,
         label,
       );
       if (!mounted) return;
+      try {
+        await settings.recordRecentConnection(
+          ipAddress: host,
+          screenPort: screenPort,
+          controlPort: controlPort,
+        );
+      } catch (_) {
+        // A local history write should not turn a successful connection into a failure.
+      }
       setState(() {
         _pairing = false;
         _connected = true;
@@ -330,20 +350,6 @@ class _ClientScreenState extends State<ClientScreen> with WidgetsBindingObserver
               const SizedBox(height: 12),
               Text(_error!, style: const TextStyle(color: Colors.redAccent, fontSize: 13)),
             ],
-            const SizedBox(height: 16),
-
-            OutlinedPanel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const KickerLabel('Quick Tips'),
-                  const SizedBox(height: 14),
-                  const _Tip('Both devices must be on the same Wi-Fi'),
-                  const _Tip('Start Server Mode on the host device first'),
-                  const _Tip('The host must tap Accept before you connect'),
-                ],
-              ),
-            ),
             const SizedBox(height: 24),
 
             SizedBox(
@@ -871,15 +877,15 @@ class _RemoteViewState extends State<_RemoteView> {
             child: Center(
               child: _controlAllowed
                   ? Container(
-                      height: 34,
-                      decoration: BoxDecoration(color: const Color(0xFF1B1D23), borderRadius: BorderRadius.circular(10)),
-                      child: Row(mainAxisSize: MainAxisSize.min, children: [
-                        _ModeButton(label: '👆 Touch', selected: !_touchpadMode,
-                          onTap: () => _selectPointerMode(touchpad: false)),
-                        _ModeButton(label: '🖱️ Trackpad', selected: _touchpadMode,
-                          onTap: () => _selectPointerMode(touchpad: true)),
-                      ]),
-                    )
+                height: 34,
+                decoration: BoxDecoration(color: const Color(0xFF1B1D23), borderRadius: BorderRadius.circular(10)),
+                child: Row(mainAxisSize: MainAxisSize.min, children: [
+                  _ModeButton(label: '👆 Touch', selected: !_touchpadMode,
+                      onTap: () => _selectPointerMode(touchpad: false)),
+                  _ModeButton(label: '🖱️ Trackpad', selected: _touchpadMode,
+                      onTap: () => _selectPointerMode(touchpad: true)),
+                ]),
+              )
                   : const SizedBox.shrink(),
             ),
           ),
@@ -895,7 +901,7 @@ class _RemoteViewState extends State<_RemoteView> {
               }
             },
             child: Text(_disconnectArmed ? 'Confirm' : '✕ Disconnect',
-              style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
+                style: const TextStyle(color: Colors.redAccent, fontSize: 12)),
           ),
         ],
       ),
@@ -934,45 +940,45 @@ class _RemoteViewState extends State<_RemoteView> {
                   Positioned.fill(
                     bottom: viewportBottomInset,
                     child: LayoutBuilder(builder: (context, constraints) {
-                    final boxSize = constraints.biggest;
-                    final frameFit = _frameFitFor(boxSize);
-                    Widget stream = SizedBox.expand(child: _buildFrame(frameFit));
-                    if (_zoomMode || _typeOpen) {
-                      stream = InteractiveViewer(
-                        transformationController: _transformController,
-                        minScale: 1,
-                        maxScale: 5,
-                        child: stream,
-                      );
-                    }
-                    if (!_zoomMode && !_typeOpen) {
-                      stream = Listener(
-                        onPointerDown: _onPointerDown,
-                        onPointerUp: _onPointerEnd,
-                        onPointerCancel: _onPointerEnd,
-                        child: GestureDetector(
-                          behavior: HitTestBehavior.opaque,
-                          onTapUp: _controlAllowed ? (d) {
-                            if (_aim(d.localPosition, boxSize)) widget.session.control.sendClick();
-                          } : null,
-                          onScaleUpdate: _controlAllowed ? (d) => _onDrag(d, boxSize) : null,
-                          onLongPressStart: _controlAllowed ? (d) {
-                            if (_aim(d.localPosition, boxSize)) widget.session.control.sendRightClick();
-                          } : null,
-                          onDoubleTapDown: _controlAllowed ? (d) => _doubleTapOk = _aim(d.localPosition, boxSize) : null,
-                          onDoubleTap: _controlAllowed ? () {
-                            if (_doubleTapOk) widget.session.control.sendDoubleClick();
-                          } : null,
+                      final boxSize = constraints.biggest;
+                      final frameFit = _frameFitFor(boxSize);
+                      Widget stream = SizedBox.expand(child: _buildFrame(frameFit));
+                      if (_zoomMode || _typeOpen) {
+                        stream = InteractiveViewer(
+                          transformationController: _transformController,
+                          minScale: 1,
+                          maxScale: 5,
                           child: stream,
-                        ),
-                      );
-                    }
+                        );
+                      }
+                      if (!_zoomMode && !_typeOpen) {
+                        stream = Listener(
+                          onPointerDown: _onPointerDown,
+                          onPointerUp: _onPointerEnd,
+                          onPointerCancel: _onPointerEnd,
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTapUp: _controlAllowed ? (d) {
+                              if (_aim(d.localPosition, boxSize)) widget.session.control.sendClick();
+                            } : null,
+                            onScaleUpdate: _controlAllowed ? (d) => _onDrag(d, boxSize) : null,
+                            onLongPressStart: _controlAllowed ? (d) {
+                              if (_aim(d.localPosition, boxSize)) widget.session.control.sendRightClick();
+                            } : null,
+                            onDoubleTapDown: _controlAllowed ? (d) => _doubleTapOk = _aim(d.localPosition, boxSize) : null,
+                            onDoubleTap: _controlAllowed ? () {
+                              if (_doubleTapOk) widget.session.control.sendDoubleClick();
+                            } : null,
+                            child: stream,
+                          ),
+                        );
+                      }
                       return stream;
                     }),
                   ),
                   if (_chatOpen) ...[
                     GestureDetector(onTap: () => setState(() => _chatOpen = false),
-                      child: Container(color: Colors.black54)),
+                        child: Container(color: Colors.black54)),
                     Align(
                       alignment: Alignment.bottomCenter,
                       child: SizedBox(
@@ -1008,21 +1014,21 @@ class _RemoteViewState extends State<_RemoteView> {
                                         AudioPlayerChannel.setMuted(_audioMuted);
                                       },
                                       icon: Icon(_audioMuted ? Icons.volume_off : Icons.volume_up,
-                                        color: Colors.white70),
+                                          color: Colors.white70),
                                     ),
                                   IconButton(onPressed: () => setState(() => _controlsOpen = false),
-                                    icon: const Icon(Icons.close, color: Colors.white70)),
+                                      icon: const Icon(Icons.close, color: Colors.white70)),
                                 ]),
                               ),
                               Expanded(child: GridView.builder(
                                 padding: const EdgeInsets.symmetric(horizontal: 12),
                                 itemCount: _shortcuts.length,
                                 gridDelegate: const SliverGridDelegateWithFixedCrossAxisCount(
-                                  crossAxisCount: 4, mainAxisSpacing: 8, crossAxisSpacing: 8, childAspectRatio: 2.1),
+                                    crossAxisCount: 4, mainAxisSpacing: 8, crossAxisSpacing: 8, childAspectRatio: 2.1),
                                 itemBuilder: (context, i) {
                                   final shortcut = _shortcuts[i];
                                   return _PanelButton(label: shortcut.label,
-                                    onTap: () => widget.session.control.sendShortcut(shortcut.command));
+                                      onTap: () => widget.session.control.sendShortcut(shortcut.command));
                                 },
                               )),
                               Padding(
@@ -1030,12 +1036,12 @@ class _RemoteViewState extends State<_RemoteView> {
                                 child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
                                   for (final key in const ['←', '→', '↑', '↓'])
                                     Padding(padding: const EdgeInsets.symmetric(horizontal: 5),
-                                      child: _PanelButton(label: key,
-                                        onTap: () => widget.session.control.sendShortcut(switch (key) {
-                                          '←' => 'arrow_left', '→' => 'arrow_right',
-                                          '↑' => 'arrow_up', _ => 'arrow_down',
-                                        }),
-                                        iconSize: 22)),
+                                        child: _PanelButton(label: key,
+                                            onTap: () => widget.session.control.sendShortcut(switch (key) {
+                                              '←' => 'arrow_left', '→' => 'arrow_right',
+                                              '↑' => 'arrow_up', _ => 'arrow_down',
+                                            }),
+                                            iconSize: 22)),
                                 ]),
                               ),
                             ]),
@@ -1045,24 +1051,24 @@ class _RemoteViewState extends State<_RemoteView> {
                     ),
                   if (_controlAllowed && !_chatOpen && !_controlsOpen)
                     Positioned(left: 0, right: 0, bottom: keyboardInset + (_typeOpen ? 104 : 58),
-                      child: _buildQuickRibbon(keyboardInset)),
+                        child: _buildQuickRibbon(keyboardInset)),
                   if (_typeOpen && !_chatOpen)
                     Positioned(left: 10, right: 10, bottom: keyboardInset + 58,
-                      child: Row(children: [
-                        Expanded(child: TextField(
-                          focusNode: _typeFocusNode,
-                          controller: _typeController,
-                          style: const TextStyle(color: Colors.white, fontSize: 14),
-                          decoration: const InputDecoration(hintText: 'Send text to PC...', isDense: true,
-                            filled: true, fillColor: Color(0xFF17191F)),
-                          onSubmitted: (_) => _sendTypedText(),
-                        )),
-                        IconButton(onPressed: _sendTypedText,
-                          icon: const Icon(Icons.send, color: Colors.white)),
-                      ])),
+                        child: Row(children: [
+                          Expanded(child: TextField(
+                            focusNode: _typeFocusNode,
+                            controller: _typeController,
+                            style: const TextStyle(color: Colors.white, fontSize: 14),
+                            decoration: const InputDecoration(hintText: 'Send text to PC...', isDense: true,
+                                filled: true, fillColor: Color(0xFF17191F)),
+                            onSubmitted: (_) => _sendTypedText(),
+                          )),
+                          IconButton(onPressed: _sendTypedText,
+                              icon: const Icon(Icons.send, color: Colors.white)),
+                        ])),
                   if (!_controlsOpen)
                     Positioned(left: 0, right: 0, bottom: keyboardInset,
-                      child: _buildBottomToolbar()),
+                        child: _buildBottomToolbar()),
                 ],
               ),
             ),
@@ -1084,17 +1090,17 @@ class _RemoteViewState extends State<_RemoteView> {
           Expanded(child: ListView(
             scrollDirection: Axis.horizontal,
             children: ['Esc', 'Tab', 'Ctrl+C', 'Ctrl+V', 'Ctrl+Z', 'Enter', 'Bksp', '↑', '↓']
-              .map((label) => _RibbonShortcut(label: label, onTap: () {
-                final command = switch (label) {
-                  'Esc' => 'escape', 'Tab' => 'tab', 'Ctrl+C' => 'ctrl_c',
-                  'Ctrl+V' => 'ctrl_v', 'Ctrl+Z' => 'ctrl_z', 'Enter' => 'enter',
-                  'Bksp' => 'backspace', '↑' => 'arrow_up', _ => 'arrow_down',
-                };
-                widget.session.control.sendShortcut(command);
-              })).toList(),
+                .map((label) => _RibbonShortcut(label: label, onTap: () {
+              final command = switch (label) {
+                'Esc' => 'escape', 'Tab' => 'tab', 'Ctrl+C' => 'ctrl_c',
+                'Ctrl+V' => 'ctrl_v', 'Ctrl+Z' => 'ctrl_z', 'Enter' => 'enter',
+                'Bksp' => 'backspace', '↑' => 'arrow_up', _ => 'arrow_down',
+              };
+              widget.session.control.sendShortcut(command);
+            })).toList(),
           )),
           TextButton(onPressed: _openMacroDrawer,
-            child: const Text('⊞ More', style: TextStyle(color: Colors.cyanAccent, fontSize: 12))),
+              child: const Text('⊞ More', style: TextStyle(color: Colors.cyanAccent, fontSize: 12))),
         ]),
       ),
     );
@@ -1108,15 +1114,15 @@ class _RemoteViewState extends State<_RemoteView> {
         mainAxisAlignment: MainAxisAlignment.spaceEvenly,
         children: [
           _DockButton(icon: Icons.zoom_in_rounded, label: 'Zoom', selected: _zoomMode,
-            onTap: () => setState(() { _zoomMode = !_zoomMode; if (!_zoomMode) _zoomReset(); })),
+              onTap: () => setState(() { _zoomMode = !_zoomMode; if (!_zoomMode) _zoomReset(); })),
           if (_controlAllowed) ...[
             _DockButton(icon: Icons.keyboard_outlined, label: 'Type', selected: _typeOpen,
-              onTap: () { if (_typeOpen) { FocusScope.of(context).unfocus(); setState(() => _typeOpen = false); } else { _openType(); } }),
+                onTap: () { if (_typeOpen) { FocusScope.of(context).unfocus(); setState(() => _typeOpen = false); } else { _openType(); } }),
             _DockButton(icon: Icons.gamepad_outlined, label: 'Keys', selected: _controlsOpen,
-              onTap: _openMacroDrawer),
+                onTap: _openMacroDrawer),
           ],
           _DockButton(icon: Icons.chat_bubble_outline_rounded, label: 'Chat',
-            badge: _chatMessages.isNotEmpty && !_chatOpen, selected: _chatOpen, onTap: _openChat),
+              badge: _chatMessages.isNotEmpty && !_chatOpen, selected: _chatOpen, onTap: _openChat),
         ],
       )),
     );
@@ -1149,8 +1155,8 @@ class _PanelButton extends StatelessWidget {
         border: Border.all(color: Colors.white.withValues(alpha: 0.28)),
       ),
       child: Text(label, textAlign: TextAlign.center,
-        style: TextStyle(fontFamily: 'monospace', color: Colors.white, fontSize: iconSize,
-          fontWeight: iconSize >= 20 ? FontWeight.bold : FontWeight.normal)),
+          style: TextStyle(fontFamily: 'monospace', color: Colors.white, fontSize: iconSize,
+              fontWeight: iconSize >= 20 ? FontWeight.bold : FontWeight.normal)),
     ),
   );
 }
@@ -1167,9 +1173,9 @@ class _ModeButton extends StatelessWidget {
       alignment: Alignment.center,
       padding: const EdgeInsets.symmetric(horizontal: 10),
       decoration: BoxDecoration(color: selected ? const Color(0xFF30343D) : null,
-        borderRadius: BorderRadius.circular(8)),
+          borderRadius: BorderRadius.circular(8)),
       child: Text(label, style: TextStyle(fontSize: 11,
-        color: selected ? Colors.white : Colors.white54)),
+          color: selected ? Colors.white : Colors.white54)),
     ),
   );
 }
@@ -1182,8 +1188,8 @@ class _RibbonButton extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
     child: OutlinedButton(onPressed: onTap, style: OutlinedButton.styleFrom(
-      padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: Size.zero,
-      side: const BorderSide(color: Colors.white24)), child: Text(label,
+        padding: const EdgeInsets.symmetric(horizontal: 8), minimumSize: Size.zero,
+        side: const BorderSide(color: Colors.white24)), child: Text(label,
         style: const TextStyle(color: Colors.white, fontSize: 10))),
   );
 }
@@ -1196,9 +1202,9 @@ class _RibbonShortcut extends StatelessWidget {
   Widget build(BuildContext context) => Padding(
     padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 8),
     child: OutlinedButton(onPressed: onTap,
-      style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8),
-        minimumSize: Size.zero, side: const BorderSide(color: Colors.white24)),
-      child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 11))),
+        style: OutlinedButton.styleFrom(padding: const EdgeInsets.symmetric(horizontal: 8),
+            minimumSize: Size.zero, side: const BorderSide(color: Colors.white24)),
+        child: Text(label, style: const TextStyle(color: Colors.white, fontSize: 11))),
   );
 }
 
@@ -1215,10 +1221,10 @@ class _DockButton extends StatelessWidget {
     onTap: onTap,
     child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
       Badge(isLabelVisible: badge, child: Icon(icon, size: 20,
-        color: selected ? Colors.cyanAccent : Colors.white)),
+          color: selected ? Colors.cyanAccent : Colors.white)),
       const SizedBox(height: 2),
       Text(label, style: TextStyle(fontSize: 10,
-        color: selected ? Colors.cyanAccent : Colors.white70)),
+          color: selected ? Colors.cyanAccent : Colors.white70)),
     ]),
   ));
 }

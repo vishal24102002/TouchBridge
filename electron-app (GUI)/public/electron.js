@@ -1146,7 +1146,11 @@ ipcMain.handle('screen-stream-start', async (_, host, port, token) => {
       if (!gotFirst) { stopScreenStream(); resolve({ ok: false, error: 'timeout' }); }
     }, 10000);
 
+    // Tell the host how much has arrived, so it never gets far ahead of us.
+    let received = 0, acked = 0;
     socket.on('data', (chunk) => {
+      received += chunk.length;
+      if (hostIsAndroid && received - acked >= 8192) { acked = received; socket.write(`ack:${received}\n`); }
       buf = buf.length ? Buffer.concat([buf, chunk]) : chunk;
       let off = 0, newestImage = null, gotFrame = false;
       while (buf.length - off >= 4) {
@@ -1217,6 +1221,7 @@ ipcMain.handle('screen-stream-stop', () => { stopScreenStream(); return { ok: tr
 // forward every STATUS line after that to the renderer as a 'control-status'
 // push so ClientPage.js can react live.
 let controlSocket = null;
+let hostIsAndroid = false; // acks are only sent to Android hosts
 
 ipcMain.handle('control-connect', async (_, host, port, token) => {
   // Never leave an earlier control connection open.
@@ -1280,6 +1285,7 @@ ipcMain.handle('control-connect', async (_, host, port, token) => {
           infoReceived = true;
           hostDisplay = display;
           hostPlatform = platform;
+          hostIsAndroid = display === 'android';
           continue;
         }
 
@@ -1293,6 +1299,17 @@ ipcMain.handle('control-connect', async (_, host, port, token) => {
             // A later grant/revoke pushed mid-session — not the initial handshake.
             mainWindow?.webContents.send('control-status', { granted });
           }
+          continue;
+        }
+
+        if (line.startsWith('STATS:')) {
+          const [stamp, battery, used, total] = line.slice('STATS:'.length).split(':').map(Number);
+          mainWindow?.webContents.send('host-stats', { latency: Date.now() - stamp, battery, used, total });
+          continue;
+        }
+
+        if (line.startsWith('FILE_SAVED:')) {
+          mainWindow?.webContents.send('file-saved', line.endsWith('ok'));
           continue;
         }
 
@@ -1419,6 +1436,7 @@ ipcMain.handle('revoke-control', async () => {
 // Accept/Deny decision (up to security.PAIR_TIMEOUT_SECONDS on the Python
 // side), so the timeout here is deliberately generous.
 ipcMain.handle('pair-connect', async (_, host, port, password, label) => {
+  hostIsAndroid = false;
   let socket;
   try {
     socket = await connectSecure(host, port || 9997, 8000);

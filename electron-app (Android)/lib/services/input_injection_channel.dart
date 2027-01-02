@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:flutter/services.dart';
 
 /// Bridges to the native AccessibilityService (see
@@ -65,6 +67,23 @@ class InputInjectionChannel {
   /// AccessibilityService for execution. Fire-and-forget: unsupported or
   /// malformed commands are logged natively and dropped, never thrown
   /// back into the control-channel handling loop.
+  /// [battery %, used RAM MB, total RAM MB], or null if unavailable.
+  static Future<List<int>?> deviceStats() async {
+    try {
+      return await _channel.invokeListMethod<int>('deviceStats');
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<bool> saveDownload(String name, Uint8List bytes) async {
+    try {
+      return await _channel.invokeMethod<bool>('saveDownload', {'name': name, 'bytes': bytes}) ?? false;
+    } catch (_) {
+      return false;
+    }
+  }
+
   static void sendCommand(String cmd) {
     _channel.invokeMethod('sendCommand', {'cmd': cmd});
   }

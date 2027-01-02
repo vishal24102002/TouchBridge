@@ -75,8 +75,8 @@ class ScreenCaptureService : Service() {
         // so these just trade picture size/quality against bandwidth. The
         // VirtualDisplay itself renders at this reduced size (the system scales
         // the screen for us), which keeps the per-frame work tiny.
-        private const val MAX_DIMENSION = 1280
-        private const val JPEG_QUALITY = 65
+        private const val MAX_DIMENSION = 960
+        private const val JPEG_QUALITY = 55
         private const val JPEG_MIN_INTERVAL_MS = 66L // ~15 fps cap
 
         const val CODEC_H264 = "h264"
@@ -85,9 +85,9 @@ class ScreenCaptureService : Service() {
         // H.264 mode: inter-frame compression makes frames tiny compared with
         // per-frame JPEG, so it can afford a larger picture (text stays
         // legible on a PC-sized viewer) and a real frame rate.
-        private const val H264_MAX_DIMENSION = 1600
-        private const val H264_BITRATE = 6_000_000
-        private const val H264_FPS = 30
+        private const val H264_MAX_DIMENSION = 960
+        private const val H264_BITRATE = 1_500_000
+        private const val H264_FPS = 60
         private const val H264_KEYFRAME_INTERVAL_SECS = 2
         private val H264_MAGIC = byteArrayOf(0x54, 0x42, 0x48, 0x34) // "TBH4"
 
@@ -759,6 +759,7 @@ class ScreenCaptureService : Service() {
     }
 
     private fun stopCapture() {
+        TouchBridgeAccessibilityService.instance?.hideCursor()
         stopAudio()
         mainHandler.removeCallbacks(displayChangedRunnable)
         try {

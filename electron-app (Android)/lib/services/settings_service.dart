@@ -1,6 +1,43 @@
+import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import '../theme/app_themes.dart';
+
+class RecentConnection {
+  final String ipAddress;
+  final String deviceName;
+  final String platform;
+  final int screenPort;
+  final int controlPort;
+  final DateTime lastUsed;
+
+  const RecentConnection({
+    required this.ipAddress,
+    required this.deviceName,
+    required this.platform,
+    required this.screenPort,
+    required this.controlPort,
+    required this.lastUsed,
+  });
+
+  Map<String, Object?> toJson() => {
+    'ipAddress': ipAddress,
+    'deviceName': deviceName,
+    'platform': platform,
+    'screenPort': screenPort,
+    'controlPort': controlPort,
+    'lastUsed': lastUsed.toIso8601String(),
+  };
+
+  factory RecentConnection.fromJson(Map<String, dynamic> json) => RecentConnection(
+    ipAddress: json['ipAddress'] as String,
+    deviceName: json['deviceName'] as String,
+    platform: json['platform'] as String? ?? 'unknown',
+    screenPort: json['screenPort'] as int,
+    controlPort: json['controlPort'] as int,
+    lastUsed: DateTime.parse(json['lastUsed'] as String),
+  );
+}
 
 /// Holds and persists user preferences: theme + connection defaults.
 /// Mirrors the "Settings & Preferences" screen in the TouchBridge README:
@@ -18,6 +55,7 @@ class SettingsService extends ChangeNotifier {
   static const _kVideoCodec = 'video_codec';
   static const _kAudioSource = 'audio_source';
   static const _kPlayRemoteAudio = 'play_remote_audio';
+  static const _kRecentConnections = 'recent_connections';
 
   AppThemeId themeId = AppThemeId.matrix; // Matrix is the default theme
   String defaultHost = '';
@@ -35,6 +73,7 @@ class SettingsService extends ChangeNotifier {
 
   /// When VIEWING, play the host's shared audio (can still be muted on the viewer screen).
   bool playRemoteAudio = true;
+  List<RecentConnection> recentConnections = const [];
 
   SharedPreferences? _prefs;
 
@@ -57,6 +96,66 @@ class SettingsService extends ChangeNotifier {
     final audio = _prefs!.getString(_kAudioSource);
     audioSource = (audio == 'mic' || audio == 'system') ? audio! : 'off';
     playRemoteAudio = _prefs!.getBool(_kPlayRemoteAudio) ?? true;
+    recentConnections = _readRecentConnections(_prefs!.getString(_kRecentConnections));
+    notifyListeners();
+  }
+
+  List<RecentConnection> _readRecentConnections(String? value) {
+    if (value == null || value.isEmpty) return const [];
+    try {
+      final decoded = jsonDecode(value) as List<dynamic>;
+      return decoded
+          .whereType<Map<String, dynamic>>()
+          .map(RecentConnection.fromJson)
+          .take(10)
+          .toList(growable: false);
+    } catch (_) {
+      return const [];
+    }
+  }
+
+  Future<void> recordRecentConnection({
+    required String ipAddress,
+    required int screenPort,
+    required int controlPort,
+  }) async {
+    final normalized = ipAddress.trim();
+    if (normalized.isEmpty) return;
+    recentConnections = [
+      RecentConnection(
+        ipAddress: normalized,
+        deviceName: normalized,
+        platform: 'unknown',
+        screenPort: screenPort,
+        controlPort: controlPort,
+        lastUsed: DateTime.now(),
+      ),
+      ...recentConnections.where((entry) => entry.ipAddress != normalized),
+    ].take(10).toList(growable: false);
+    await _prefs?.setString(
+      _kRecentConnections,
+      jsonEncode(recentConnections.map((entry) => entry.toJson()).toList()),
+    );
+    notifyListeners();
+  }
+
+  Future<void> removeRecentConnection(String ipAddress) async {
+    recentConnections = recentConnections
+        .where((entry) => entry.ipAddress != ipAddress)
+        .toList(growable: false);
+    await _persistRecentConnections();
+  }
+
+  Future<void> clearRecentConnections() async {
+    recentConnections = const [];
+    await _persistRecentConnections();
+  }
+
+  Future<void> _persistRecentConnections() async {
+    await _prefs?.setString(
+      _kRecentConnections,
+      jsonEncode(recentConnections.map((entry) => entry.toJson()).toList()),
+    );
     notifyListeners();
   }
 

@@ -439,6 +439,123 @@ html, body, #root {
   border-bottom: 1px solid var(--border);
 }
 
+.client-recent {
+  min-width: 0;
+}
+
+.client-recent-heading,
+.client-recent-actions,
+.client-recent-name {
+  display: flex;
+  align-items: center;
+}
+
+.client-recent-heading {
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  color: var(--text-0);
+  font-size: 12px;
+}
+
+.client-recent-heading strong {
+  white-space: nowrap;
+}
+
+.client-recent-heading strong span {
+  color: var(--accent-2);
+  margin-right: 5px;
+}
+
+.client-recent-actions {
+  gap: 7px;
+}
+
+.client-recent-action {
+  border: 0;
+  padding: 0;
+  background: transparent;
+  color: var(--accent-2);
+  cursor: pointer;
+  font: inherit;
+  font-size: 11px;
+  white-space: nowrap;
+}
+
+.client-recent-list {
+  display: flex;
+  gap: 8px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding-bottom: 4px;
+  scrollbar-width: thin;
+}
+
+.client-recent-card {
+  flex: 0 0 165px;
+  min-width: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: var(--bg-2);
+  color: var(--text-0);
+  text-align: left;
+  cursor: pointer;
+}
+
+.client-recent-card:hover,
+.client-recent-card:focus-visible {
+  border-color: var(--border-hi);
+  outline: none;
+}
+
+.client-recent-card.editing {
+  cursor: default;
+}
+
+.client-recent-name {
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.client-recent-icon {
+  flex: 0 0 auto;
+  font-size: 13px;
+}
+
+.client-recent-name strong,
+.client-recent-meta {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.client-recent-name strong {
+  flex: 1;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.client-recent-meta {
+  display: block;
+  margin-top: 5px;
+  color: var(--text-1);
+  font-size: 10px;
+}
+
+.client-recent-remove {
+  flex: 0 0 auto;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  background: var(--bg-3);
+  color: var(--danger);
+  cursor: pointer;
+  line-height: 1;
+}
+
 /* A box that should absorb the sidebar's leftover vertical space and
    scroll internally (e.g. Connected Devices), instead of the whole
    sidebar scrolling. The header stays put; only .box-scroll-body scrolls. */
@@ -1035,3 +1152,23 @@ html, body, #root {
   border: 1px solid color-mix(in srgb, var(--danger) 20%, transparent);
   border-radius: var(--r);
 }
+
+/* ── Android host view ─────────────────────────────── */
+.ctrl-icon { display: block; font-size: 16px; line-height: 1.4; }
+.android-nav { display: flex; justify-content: center; gap: 48px; padding: 6px; background: var(--bg-base); }
+.android-nav-btn { background: none; border: 0; color: var(--text-1); font-size: 20px; cursor: pointer; padding: 2px 14px; }
+.android-nav-btn:hover { color: var(--text-0); }
+.android-side { width: 260px; flex-shrink: 0; display: flex; flex-direction: column; gap: 12px; padding: 12px; overflow-y: auto; background: var(--bg-1); border-left: 1px solid var(--border); }
+.android-drop { width: 100%; padding: 22px 8px; background: none; border: 1px dashed var(--border-hi); border-radius: var(--r); color: var(--text-1); cursor: pointer; }
+.android-drop:disabled { cursor: default; opacity: 0.6; }
+.android-log { font-size: 11px; font-family: var(--font-mono); color: var(--text-1); padding: 3px 0; }
+.ctrl-grid > .android-btn { min-width: 0; font-size: 11px; overflow: hidden; }
+.android-top { align-self: center; display: flex; align-items: center; gap: 12px; margin: 8px; padding: 6px 14px; background: var(--bg-2); border: 1px solid var(--border); border-radius: var(--r); color: var(--text-1); font-size: 13px; }
+.android-top strong { color: var(--text-0); }
+.android-top button { background: none; border: 0; color: var(--text-1); font-size: 17px; cursor: pointer; }
+.android-top input { width: 140px; accent-color: var(--accent); }
+.android-warn { margin: 0 12px 6px; padding: 8px 12px; border: 1px solid var(--warn); border-radius: var(--r); color: var(--warn); font-size: 12px; }
+.android-bar { height: 5px; margin: 4px 0 8px; background: var(--bg-4); border-radius: 3px; overflow: hidden; }
+.android-bar div { height: 100%; background: var(--accent); }
+.android-badge { margin-left: 16px; padding: 3px 10px; border: 1px solid var(--border-hi); border-radius: 12px; font-size: 10px; color: var(--warn); }
+.android-badge.on { color: var(--accent-2); }

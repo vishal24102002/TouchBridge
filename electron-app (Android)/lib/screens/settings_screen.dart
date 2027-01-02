@@ -55,7 +55,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
         child: ListView(
           padding: const EdgeInsets.fromLTRB(20, 8, 20, 32),
           children: [
-            const SectionHeader(emoji: '🎨', title: 'Color Theme'),
+            const SectionHeader(emoji: '', title: 'Color Theme'),
             const SizedBox(height: 16),
             GridView.count(
               crossAxisCount: 3,
@@ -213,14 +213,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     ),
                   ),
                   const SizedBox(height: 10),
-                  Text(
-                    'Used when this device shares its screen. H.264 (default) is much smoother '
-                    'and lighter on the network; JPEG sends every frame as a picture and is the '
-                    'compatibility choice. Applies immediately, even mid-session. Watching a '
-                    'remote screen needs no setting — either codec is detected automatically. '
-                    'If this phone has no usable H.264 encoder it falls back to JPEG by itself.',
-                    style: TextStyle(fontSize: 11, color: theme.textSecondary, fontFamily: 'monospace', height: 1.5),
-                  ),
+
                 ],
               ),
             ),
@@ -275,50 +268,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
                     value: settings.playRemoteAudio,
                     onChanged: (v) => settings.setPlayRemoteAudio(v),
                   ),
-                  Text(
-                    'Off by default. "System" shares what this phone plays (Android 10+; apps that '
-                    'block capture stay silent), "Mic" shares the microphone. Audio goes to every '
-                    'connected viewer, applies immediately even mid-session, and viewers can mute '
-                    'it from the toolbar.',
-                    style: TextStyle(fontSize: 11, color: theme.textSecondary, fontFamily: 'monospace', height: 1.5),
-                  ),
+
                 ],
               ),
             ),
             const SizedBox(height: 32),
-
-            const SectionHeader(emoji: '⚙️', title: 'Server Setup'),
-            const SizedBox(height: 16),
-            OutlinedPanel(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    setupSnippet,
-                    style: TextStyle(
-                      fontFamily: 'monospace',
-                      fontSize: 13,
-                      height: 1.6,
-                      color: theme.textSecondary,
-                    ),
-                  ),
-                  const SizedBox(height: 12),
-                  Align(
-                    alignment: Alignment.centerRight,
-                    child: TextButton.icon(
-                      onPressed: () {
-                        Clipboard.setData(const ClipboardData(text: setupSnippet));
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(content: Text('Setup commands copied')),
-                        );
-                      },
-                      icon: const Icon(Icons.copy_rounded, size: 16),
-                      label: const Text('Copy'),
-                    ),
-                  ),
-                ],
-              ),
-            ),
           ],
         ),
       ),

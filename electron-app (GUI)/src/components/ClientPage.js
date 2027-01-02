@@ -1,5 +1,6 @@
 import React, { useEffect, useState, useRef, useCallback } from 'react';
 import { useNav } from '../App';
+import { createPortal } from 'react-dom';
 import { H264Player } from '../h264Player';
 import { AudioPlayer } from '../audioPlayer';
 
@@ -34,6 +35,27 @@ const QUICK_ACTIONS = [
   { label: '🔇 Mute', cmd: 'volume_mute' },
 ];
 
+// Android hosts get phone controls instead of desktop shortcuts.
+const ANDROID_ACTIONS = [
+  { icon: '⏻', label: 'Power', cmd: 'power_menu' },
+  { icon: '🔊', label: 'Vol +', cmd: 'volume_up' },
+  { icon: '🔉', label: 'Vol −', cmd: 'volume_down' },
+  { icon: '◁', label: 'Back', cmd: 'shortcut:escape', nav: true },
+  { icon: '○', label: 'Home', cmd: 'shortcut:home', nav: true },
+  { icon: '□', label: 'Overview', cmd: 'shortcut:alt_tab', nav: true },
+  { icon: '⟲', label: 'Rotate L', cmd: 'rotate_left' },
+  { icon: '⟳', label: 'Rotate R', cmd: 'rotate_right' },
+  { icon: '🔇', label: 'Mute', cmd: 'volume_mute' },
+  { icon: '⏯', label: 'Play/Pause', cmd: 'media_play_pause' },
+  { icon: '📷', label: 'Screenshot', cmd: 'shortcut:print_screen' },
+  { icon: '🌐', label: 'Browser', cmd: 'open_browser' },
+];
+
+// Only real typing boxes keep the keyboard; sliders and checkboxes don't.
+const TEXT_INPUT_TYPES = new Set(['text', 'password', 'search', 'email', 'url', 'number', 'tel']);
+const isTypingTarget = (t) => !!t && (t.tagName === 'TEXTAREA' || t.isContentEditable
+  || (t.tagName === 'INPUT' && TEXT_INPUT_TYPES.has(t.type)));
+
 // Returns the command string for a keydown event, or null if it shouldn't be
 // forwarded (a bare modifier, dead key, IME composition, media key, ...).
 function keyEventToCommand(e) {
@@ -63,6 +85,17 @@ function keyEventToCommand(e) {
 // --pair-port default (9997) and isn't currently exposed as a Settings
 // field, unlike screen/control ports.
 const PAIR_PORT = 9997;
+
+function relativeLastUsed(value) {
+  const timestamp = typeof value === 'number' ? value : Date.parse(value);
+  if (!Number.isFinite(timestamp)) return 'recently';
+  const minutes = Math.max(0, Math.floor((Date.now() - timestamp) / 60000));
+  if (minutes < 1) return 'just now';
+  if (minutes < 60) return `${minutes}m ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `${hours}h ago`;
+  return `${Math.floor(hours / 24)}d ago`;
+}
 
 // Shows one frame in the <img> and acks the main process once it is on
 // screen. The previous frame's object URL is released after the new one loads.
@@ -94,6 +127,9 @@ export default function ClientPage() {
   const [password, setPassword] = useState('');
   const [screenPort, setScreenPort] = useState('8080');
   const [controlPort, setControlPort] = useState('9999');
+  const [recentConnections, setRecentConnections] = useState([]);
+  const [editingRecent, setEditingRecent] = useState(false);
+  const passwordRef = useRef(null);
 
   // State
   const [phase, setPhase] = useState('form'); // form | connecting | connected | error
@@ -149,6 +185,73 @@ export default function ClientPage() {
   const streamArgsRef = useRef(null); // { host, port, token } for auto-retry / resume
   const fpsCounter = useRef(0);
   const fpsTimer = useRef(null);
+  const [isAndroid, setIsAndroid] = useState(false);
+  const byteCounter = useRef(0);
+  const [mbps, setMbps] = useState(0);
+  const [activity, setActivity] = useState([]);
+  const [stats, setStats] = useState(null); // battery / RAM / latency from the phone
+  const [outdated, setOutdated] = useState(false);
+  const lastStatsRef = useRef(0);
+  const viewColRef = useRef(null);
+  const fileInputRef = useRef(null);
+
+  const addActivity = (text) => {
+    const time = new Date().toLocaleTimeString([], { hour12: false });
+    setActivity(prev => [{ time, text }, ...prev].slice(0, 20));
+  };
+
+  useEffect(() => {
+    window.api?.onHostStats?.((s) => { lastStatsRef.current = Date.now(); setStats(s); setOutdated(false); });
+    window.api?.onFileSaved?.((ok) => addActivity(ok ? 'File saved on phone (Downloads/TouchBridge)' : 'Phone could not save the file'));
+    // A file dropped outside the drop box must not replace the app window.
+    const stop = (e) => { if (androidRef.current) e.preventDefault(); };
+    window.addEventListener('dragover', stop);
+    window.addEventListener('drop', stop);
+    return () => {
+      window.api?.offHostInfo?.();
+      window.removeEventListener('dragover', stop);
+      window.removeEventListener('drop', stop);
+    };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Ask the phone for its status. No answer means it is running older code.
+  const polling = phase === 'connected' && isAndroid && (controlEnabled || controlPending);
+  useEffect(() => {
+    if (!polling) return undefined;
+    lastStatsRef.current = Date.now();
+    const ask = () => {
+      window.api?.controlSend(`stats:${Date.now()}`);
+      if (Date.now() - lastStatsRef.current > 10000) setOutdated(true);
+    };
+    ask();
+    const timer = setInterval(ask, 3000);
+    return () => clearInterval(timer);
+  }, [polling]);
+
+  const sendDroppedFile = (file) => {
+    if (!file) return;
+    if (!controlEnabled) { addActivity('Enable control before sending files'); return; }
+    if (outdated) { addActivity('Rebuild the phone app to receive files'); return; }
+    if (file.size > 5 * 1024 * 1024) { addActivity('File too large (max 5 MB)'); return; }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const name = btoa(unescape(encodeURIComponent(file.name)));
+      const res = await window.api?.controlSend(`file:${name}:${String(reader.result).split(',')[1] || ''}`);
+      addActivity(res?.ok ? `Sending ${file.name}` : `Could not send ${file.name}`);
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) document.exitFullscreen();
+    else viewColRef.current?.requestFullscreen();
+  };
+
+  useEffect(() => {
+    if (!lastCmdStatus || lastCmdStatus.startsWith('✓')) return;
+    const time = new Date().toLocaleTimeString([], { hour12: false });
+    setActivity(prev => [{ time, text: lastCmdStatus }, ...prev].slice(0, 20));
+  }, [lastCmdStatus]);
 
 
   // Load saved host
@@ -158,8 +261,49 @@ export default function ClientPage() {
     window.api?.get('lastControlPort').then(p => { if (p) setControlPort(p); });
     window.api?.get('lastConnectMode').then(m => { if (m) setConnectMode(m); });
     window.api?.get('lastDeviceId').then(id => { if (id) setDeviceIdInput(id); });
+    window.api?.get('recentConnections').then(items => {
+      if (Array.isArray(items)) setRecentConnections(items.slice(0, 10));
+    });
     return () => stopCapture();
   }, []);
+
+  const persistRecentConnections = async (connections) => {
+    const limited = connections.slice(0, 10);
+    setRecentConnections(limited);
+    await window.api?.set('recentConnections', limited);
+  };
+
+  const saveRecentConnection = async (ipAddress) => {
+    const stored = await window.api?.get('recentConnections');
+    const existing = Array.isArray(stored) ? stored : recentConnections;
+    const entry = {
+      ipAddress,
+      deviceName: ipAddress,
+      platform: 'unknown',
+      screenPort: Number.parseInt(screenPort, 10) || 8080,
+      controlPort: Number.parseInt(controlPort, 10) || 9999,
+      lastUsed: Date.now(),
+    };
+    await persistRecentConnections([
+      entry,
+      ...existing.filter(item => item?.ipAddress !== ipAddress),
+    ]);
+  };
+
+  const removeRecentConnection = (ipAddress) => {
+    persistRecentConnections(recentConnections.filter(item => item.ipAddress !== ipAddress));
+  };
+
+  const clearRecentConnections = () => persistRecentConnections([]);
+
+  const selectRecentConnection = (connection) => {
+    setConnectMode('ip');
+    setHost(connection.ipAddress);
+    setScreenPort(String(connection.screenPort));
+    setControlPort(String(connection.controlPort));
+    setPassword('');
+    requestAnimationFrame(() => passwordRef.current?.focus());
+  };
 
   // Control is now granted per device by the host, one at a time — it can
   // change mid-session (host grants someone else, or revokes outright), so
@@ -265,12 +409,19 @@ export default function ClientPage() {
     // token pairing just issued. The first frame proves the host is reachable.
     const started = await startStream(targetHost, parseInt(screenPort), token);
     if (!started.ok) {
-      setErrorMsg(`Cannot reach ${targetHost}:${screenPort} — is the server running?`);
+      setErrorMsg(`Paired with ${targetHost}, but no video on port ${screenPort} (${started.error || 'unknown error'})`);
       setPhase('form');
       return;
     }
 
+    try {
+      await saveRecentConnection(targetHost);
+    } catch (_) {
+      // Local history must not turn a working session into a failed connection.
+    }
+
     setPhase('connected');
+    addActivity('Connection established');
 
     // Open the control channel right away, view-only until the host
     // grants otherwise — this is also what carries chat, so chat works
@@ -291,7 +442,10 @@ export default function ClientPage() {
       setIsCapturing(true);
       fpsCounter.current = 0;
       clearInterval(fpsTimer.current);
+      byteCounter.current = 0;
       fpsTimer.current = setInterval(() => {
+        setMbps((byteCounter.current * 8) / 1e6);
+        byteCounter.current = 0;
         setFps(fpsCounter.current);
         fpsCounter.current = 0;
       }, 1000);
@@ -315,6 +469,7 @@ export default function ClientPage() {
   useEffect(() => {
     if (!window.api?.onScreenFrame) return undefined;
     const offFrame = window.api.onScreenFrame((ab, mime) => {
+      byteCounter.current += ab.byteLength;
       if (mime === 'video/h264') {
         if (viewModeRef.current !== 'video') { viewModeRef.current = 'video'; setViewMode('video'); }
         const player = playerRef.current;
@@ -437,6 +592,10 @@ export default function ClientPage() {
     await window.api?.controlDisconnect();
     setPhase('form');
     setHasFrame(false);
+    setIsAndroid(false);
+    setActivity([]);
+    setStats(null);
+    setOutdated(false);
     setControlEnabled(false);
     setSessionToken(null);
     setChatAllowed(false);
@@ -469,7 +628,9 @@ export default function ClientPage() {
       setLastCmdStatus(res.description || 'Host has no input capability');
       return;
     }
-    androidRef.current = res.platform === 'android';
+    // The Android host sends "android" in the display slot of its INFO line.
+    androidRef.current = res.platform === 'android' || res.display === 'android';
+    setIsAndroid(androidRef.current);
     if (res.granted) {
       setControlPending(false);
       setControlEnabled(true);
@@ -643,8 +804,12 @@ export default function ClientPage() {
   // Shared look of the two remote-screen elements (<img> for JPEG/PNG, <canvas>
   // for H.264); only the one matching the current codec is displayed.
   const screenStyle = (show) => ({
-    width: '100%',
-    height: '100%',
+    // Android: hug the picture so the bezel (a shadow, so it doesn't shift
+    // click positions) sits right around the phone screen.
+    ...(isAndroid
+      ? { width: 'auto', height: 'auto', maxWidth: 'calc(100% - 36px)', maxHeight: 'calc(100% - 36px)',
+          borderRadius: 14, boxShadow: '0 0 0 9px #05060a, 0 0 0 11px #3a4258' }
+      : { width: '100%', height: '100%' }),
     objectFit: 'contain',
     display: show ? 'block' : 'none',
     transform: `scale(${zoom})`,
@@ -662,7 +827,9 @@ export default function ClientPage() {
     kbOkRef.current = false;
     const onKeyDown = (e) => {
       const t = e.target;
-      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
+      // Desktop hosts keep the original rule; Android lets sliders pass keys on.
+      if (androidRef.current ? isTypingTarget(t)
+        : t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || t.isContentEditable)) return;
       const cmd = keyEventToCommand(e);
       if (!cmd) return;
       e.preventDefault();
@@ -746,6 +913,7 @@ export default function ClientPage() {
                 <input
                   className="field-input"
                   type="password"
+                  ref={passwordRef}
                   placeholder="Shown on the host's Server page"
                   value={password}
                   onChange={e => setPassword(e.target.value)}
@@ -775,6 +943,62 @@ export default function ClientPage() {
               </div>
             </div>
           </div>
+
+          {recentConnections.length > 0 && (
+            <section className="client-recent">
+              <div className="client-recent-heading">
+                <strong><span aria-hidden="true">◷</span> Recent Connections</strong>
+                <div className="client-recent-actions">
+                  {editingRecent && (
+                    <button className="client-recent-action" onClick={clearRecentConnections}>
+                      Clear All
+                    </button>
+                  )}
+                  <button
+                    className="client-recent-action"
+                    onClick={() => setEditingRecent(value => !value)}
+                  >
+                    {editingRecent ? 'Done' : 'Edit'}
+                  </button>
+                </div>
+              </div>
+              <div className="client-recent-list">
+                {recentConnections.map(connection => (
+                  <div
+                    className={`client-recent-card ${editingRecent ? 'editing' : ''}`}
+                    key={connection.ipAddress}
+                    role={editingRecent ? undefined : 'button'}
+                    tabIndex={editingRecent ? undefined : 0}
+                    onClick={() => !editingRecent && selectRecentConnection(connection)}
+                    onKeyDown={event => {
+                      if (!editingRecent && (event.key === 'Enter' || event.key === ' ')) {
+                        event.preventDefault();
+                        selectRecentConnection(connection);
+                      }
+                    }}
+                  >
+                    <span className="client-recent-name">
+                      <span className="client-recent-icon" aria-hidden="true">🖥</span>
+                      <strong title={connection.deviceName}>{connection.deviceName}</strong>
+                      {editingRecent && (
+                        <button
+                          className="client-recent-remove"
+                          aria-label={`Remove ${connection.ipAddress}`}
+                          onClick={event => {
+                            event.stopPropagation();
+                            removeRecentConnection(connection.ipAddress);
+                          }}
+                        >×</button>
+                      )}
+                    </span>
+                    <span className="client-recent-meta">
+                      {connection.ipAddress} • {relativeLastUsed(connection.lastUsed)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
 
           {phase === 'connecting' && pairStatus && (
             <div style={{
@@ -814,6 +1038,13 @@ export default function ClientPage() {
   // ── CONNECTED ─────────────────────────────────────────────────────────────────
   return (
     <div className="panel">
+      {/* Android only: control status in the top title bar */}
+      {isAndroid && document.querySelector('.titlebar-brand') && createPortal(
+        <span className={`android-badge ${controlEnabled ? 'on' : ''}`}>
+          {controlEnabled ? '● CONTROL ACTIVE' : '● VIEW ONLY'}
+        </span>,
+        document.querySelector('.titlebar-brand'),
+      )}
       {/* Sidebar */}
       <div className="sidebar" style={{ width: 260 }}>
         <div className="sidebar-header">
@@ -828,6 +1059,12 @@ export default function ClientPage() {
           <div className="status-dot" />
           {controlEnabled ? 'Control Active' : controlPending ? 'Waiting for Host' : 'View Only'}
         </div>
+
+        {isAndroid && (
+          <div className="live-badge" style={{ alignSelf: 'flex-start' }}>
+            {fps} FPS • {stats && !outdated ? `${stats.latency} ms` : '– ms'} • {mbps.toFixed(1)} Mbps
+          </div>
+        )}
 
         <div className="session-info">
           <div className="info-row">
@@ -885,8 +1122,9 @@ export default function ClientPage() {
           <div className="box">
             <div className="box-title">Quick Actions</div>
             <div className="ctrl-grid">
-              {QUICK_ACTIONS.map(s => (
-                <button key={s.cmd} className="ctrl-btn" onClick={() => sendCmd(s.cmd)} title={s.cmd}>
+              {(isAndroid ? ANDROID_ACTIONS : QUICK_ACTIONS).map(s => (
+                <button key={s.cmd} className={`ctrl-btn ${isAndroid ? 'android-btn' : ''}`} onClick={() => sendCmd(s.cmd)} title={isAndroid ? s.label : s.cmd}>
+                  {s.icon && <span className="ctrl-icon">{s.icon}</span>}
                   {s.label}
                 </button>
               ))}
@@ -902,7 +1140,25 @@ export default function ClientPage() {
       {/* Screen view */}
       <div className="panel-main">
         <div className="main-content-row">
-          <div className="main-content-col">
+          <div className="main-content-col" ref={viewColRef} style={{ background: 'var(--bg-base)' }}>
+            {isAndroid && (
+              <div className="android-top">
+                <span>Remote Device: <strong>Android phone</strong></span>
+                <span>{Math.round(zoom * 100)}%</span>
+                <input type="range" min={ZOOM_MIN} max={ZOOM_MAX} step="0.25" value={zoom}
+                  onChange={e => setZoom(parseFloat(e.target.value))} title="Zoom" />
+                <button onClick={zoomIn} title="Zoom in">+</button>
+                <button onClick={startCapture} title="Refresh stream">⟳</button>
+                <button onClick={zoomReset} title="Fit to window">⤢</button>
+                <button onClick={toggleFullscreen} title="Full screen">⛶</button>
+              </div>
+            )}
+            {isAndroid && outdated && (
+              <div className="android-warn">
+                The phone app is running old code. Replace the phone files and rebuild it.
+                Until then Power, Vol −, Rotate, file transfer and phone status won't work.
+              </div>
+            )}
             <div
               className="view-area"
               style={{
@@ -945,7 +1201,7 @@ export default function ClientPage() {
                   <p>Loading screen...</p>
                 </div>
               )}
-              {controlEnabled && (
+              {controlEnabled && !isAndroid && (
                 <div style={{
                   position: 'absolute', top: 8, right: 8,
                   background: 'color-mix(in srgb, var(--accent) 12%, transparent)',
@@ -958,6 +1214,16 @@ export default function ClientPage() {
                 </div>
               )}
             </div>
+
+            {isAndroid && controlEnabled && (
+              <div className="android-nav">
+                {ANDROID_ACTIONS.filter(a => a.nav).map(a => (
+                  <button key={a.cmd} className="android-nav-btn" onClick={() => sendCmd(a.cmd)} title={a.label}>
+                    {a.icon}
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="toolbar">
               <button
@@ -1022,6 +1288,38 @@ export default function ClientPage() {
               </button>
             </div>
           </div>
+
+          {isAndroid && !chatOpen && (
+            <aside className="android-side">
+              <div className="box">
+                <div className="box-title">Device Status</div>
+                <div className="info-row"><span className="info-key">BATTERY</span><span className="info-val">{stats?.total ? `${stats.battery}%` : '–'}</span></div>
+                <div className="info-row"><span className="info-key">RAM</span><span className="info-val">{stats?.total ? `${(stats.used / 1024).toFixed(1)} / ${(stats.total / 1024).toFixed(1)} GB` : '–'}</span></div>
+                <div className="android-bar"><div style={{ width: `${stats?.total ? (stats.used / stats.total) * 100 : 0}%` }} /></div>
+                <div className="info-row">
+                  <span className="info-key">ROUTE</span>
+                  <span className="info-val green">{host.includes('@') ? 'Relay' : 'Local network'}</span>
+                </div>
+              </div>
+              <div className="box">
+                <div className="box-title">File Transfer</div>
+                <button className="android-drop" onClick={() => fileInputRef.current?.click()}
+                  onDragOver={e => e.preventDefault()}
+                  onDrop={e => { e.preventDefault(); sendDroppedFile(e.dataTransfer.files[0]); }}>
+                  📄 Drag files to send to phone
+                </button>
+                <input ref={fileInputRef} type="file" hidden
+                  onChange={e => { sendDroppedFile(e.target.files[0]); e.target.value = ''; }} />
+              </div>
+              <div className="box">
+                <div className="box-title">Activity Log</div>
+                {activity.length === 0 && <div className="android-log">No events yet</div>}
+                {activity.map((a, i) => (
+                  <div className="android-log" key={`${a.time}-${i}`}>{a.time} – {a.text}</div>
+                ))}
+              </div>
+            </aside>
+          )}
 
           {/* Chat panel — only reachable when chatAllowed is true, and
               auto-closes if the host turns chat off mid-session. */}

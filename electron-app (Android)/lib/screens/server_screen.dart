@@ -360,21 +360,7 @@ class _ServerScreenState extends State<ServerScreen> with WidgetsBindingObserver
                     onGrant: (id) => _server.grantControl(id),
                     onRevoke: () => _server.revokeControl(),
                   ),
-                  const SizedBox(height: 12),
 
-                  OutlinedPanel(
-                    child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const KickerLabel('How Remote Users Connect'),
-                        const SizedBox(height: 18),
-                        const _Step(number: 1, text: 'Open TouchBridge → Client Mode'),
-                        const _Step(number: 2, text: 'Enter your Device ID (same network) or IP'),
-                        const _Step(number: 3, text: 'Enter the password above'),
-                        const _Step(number: 4, text: 'Wait for you to Accept the request here'),
-                      ],
-                    ),
-                  ),
                   const SizedBox(height: 12),
 
                   OutlinedPanel(
@@ -726,17 +712,7 @@ class _InputCapabilityPanel extends StatelessWidget {
             actionLabel: 'Grant',
             onTap: onRequestOverlay,
           ),
-          const SizedBox(height: 10),
-          Text(
-            accessibilityEnabled
-                ? 'Connected devices with control can tap, drag, and type on this phone. '
-                'Desktop-only shortcuts (arrow keys, Ctrl combos, F-keys) have no Android '
-                'equivalent and are ignored.'
-                : 'Without this, connected devices can view your screen and chat, but taps and '
-                'typing won\'t do anything. Enable TouchBridge under Settings > Accessibility, '
-                'then come back here.',
-            style: TextStyle(fontSize: 11, color: theme.textSecondary, fontFamily: 'monospace', height: 1.5),
-          ),
+          const SizedBox(height: 10)
         ],
       ),
     );
